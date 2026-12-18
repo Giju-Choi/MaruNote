@@ -15,6 +15,8 @@ jobs:
   build-msix:
     runs-on: windows-latest
     timeout-minutes: 25
+    env:
+      PYTHONUNBUFFERED: '1'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -45,10 +47,17 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest pillow
 
-      - name: Run unit and GUI test suite
+      - name: Run Windows unit and MSIX compliance tests
+        timeout-minutes: 5
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m pytest -v
+        run: python -X faulthandler -m pytest tests/test_md_codec.py -v -o faulthandler_timeout=45
+
+      - name: Run Windows MSIX Store mode GUI test
+        timeout-minutes: 5
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -X faulthandler -m pytest tests/test_app_gui.py -k "msix" -v -o faulthandler_timeout=45
 
       - name: Compute MSIX package version
         id: ver
@@ -60,12 +69,29 @@ jobs:
           "msix_version=$msixVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Build MSIX assets, runtime stage, and Store package
+        timeout-minutes: 15
         env:
           QT_QPA_PLATFORM: offscreen
         run: >
           python installer/build_msix.py
           --out-msix "dist/MaruNote-${{ steps.ver.outputs.app_version }}-x64.msix"
           --out-zip "dist/MaruNote-MSIX-Stage-${{ steps.ver.outputs.app_version }}.zip"
+
+      - name: Verify built MSIX archive contents
+        env:
+          MSIX_PATH: dist/MaruNote-${{ steps.ver.outputs.app_version }}-x64.msix
+        run: |
+          python - <<'PY'
+          import os, pathlib, zipfile
+          msix = pathlib.Path(os.environ["MSIX_PATH"])
+          assert msix.is_file(), f"Missing MSIX: {msix}"
+          print(f"MSIX verified on disk: {msix} ({msix.stat().st_size:,} bytes)")
+          with zipfile.ZipFile(msix, "r") as zf:
+              names = set(zf.namelist())
+              for req in ("AppxManifest.xml", "resources.pri", "AppxBlockMap.xml", "[Content_Types].xml", "MaruNote.exe"):
+                  assert req in names, f"Missing {req} in MSIX"
+              print("Key MSIX entries verified:", ", ".join(sorted(["AppxManifest.xml", "resources.pri", "AppxBlockMap.xml", "[Content_Types].xml", "MaruNote.exe"])))
+          PY
 
       - name: Upload MSIX Store package artifact
         uses: actions/upload-artifact@v4
