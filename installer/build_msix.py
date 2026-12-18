@@ -99,14 +99,40 @@ PACK_MSIX_BAT_LINES = [
     "set \"MAKEPRI=%SDK_BIN%makepri.exe\"",
     "set \"MAKEAPPX=%SDK_BIN%makeappx.exe\"",
     "set \"PRICONFIG=%TEMP%\\maru_note_priconfig_%RANDOM%.xml\"",
+    "set \"PRI_TMP=%TEMP%\\maru_note_pri_%RANDOM%\"",
+    "set \"PRI_ROOT=%PRI_TMP%\\pri_root\"",
     "",
-    "echo [1/2] Generating resources.pri ...",
-    "\"%MAKEPRI%\" createconfig /cf \"%PRICONFIG%\" /dq ko-KR /o",
+    "echo [1/2] Generating single resources.pri from clean PRI root ...",
+    "del /f /q \"%STAGE_DIR%\\resources*.pri\" >nul 2>nul",
+    "if exist \"%PRI_TMP%\" rmdir /s /q \"%PRI_TMP%\"",
+    "mkdir \"%PRI_ROOT%\\Assets\"",
+    "copy /y \"%STAGE_DIR%\\AppxManifest.xml\" \"%PRI_ROOT%\\AppxManifest.xml\" >nul",
     "if errorlevel 1 exit /b 1",
-    "\"%MAKEPRI%\" new /pr \"%STAGE_DIR%\" /cf \"%PRICONFIG%\" /mn \"%STAGE_DIR%\\AppxManifest.xml\" /of \"%STAGE_DIR%\\resources.pri\" /o",
+    "xcopy /e /i /y /q \"%STAGE_DIR%\\Assets\" \"%PRI_ROOT%\\Assets\" >nul",
+    "if errorlevel 1 exit /b 1",
+    "\"%MAKEPRI%\" createconfig /cf \"%PRICONFIG%\" /dq ko-KR /o",
+    "set \"PRI_RC=%ERRORLEVEL%\"",
+    "if not \"%PRI_RC%\"==\"0\" (",
+    "  del /f /q \"%PRICONFIG%\" >nul 2>nul",
+    "  if exist \"%PRI_TMP%\" rmdir /s /q \"%PRI_TMP%\"",
+    "  exit /b %PRI_RC%",
+    ")",
+    "powershell -NoProfile -NonInteractive -Command \"$p=$env:PRICONFIG; [xml]$x=Get-Content -LiteralPath $p; foreach($n in @($x.DocumentElement.ChildNodes)){ if($n.LocalName -eq 'packaging'){ [void]$x.DocumentElement.RemoveChild($n) } }; $x.Save($p)\"",
+    "set \"PRI_RC=%ERRORLEVEL%\"",
+    "if not \"%PRI_RC%\"==\"0\" (",
+    "  del /f /q \"%PRICONFIG%\" >nul 2>nul",
+    "  if exist \"%PRI_TMP%\" rmdir /s /q \"%PRI_TMP%\"",
+    "  exit /b %PRI_RC%",
+    ")",
+    "\"%MAKEPRI%\" new /pr \"%PRI_ROOT%\" /cf \"%PRICONFIG%\" /mn \"%PRI_ROOT%\\AppxManifest.xml\" /of \"%STAGE_DIR%\\resources.pri\" /o",
     "set \"PRI_RC=%ERRORLEVEL%\"",
     "del /f /q \"%PRICONFIG%\" >nul 2>nul",
+    "if exist \"%PRI_TMP%\" rmdir /s /q \"%PRI_TMP%\"",
     "if not \"%PRI_RC%\"==\"0\" exit /b %PRI_RC%",
+    "for %%F in (\"%STAGE_DIR%\\resources.scale-*.pri\") do (",
+    "  echo [ERROR] Unexpected split PRI generated: %%F",
+    "  exit /b 1",
+    ")",
     "",
     "echo [2/2] Packing %OUT_MSIX% ...",
     "\"%MAKEAPPX%\" pack /d \"%STAGE_DIR%\" /p \"%OUT_MSIX%\" /o",
@@ -355,38 +381,95 @@ def _find_windows_sdk_tool(exe_name: str) -> str | None:
     return None
 
 
+_OPC_RESERVED_NAMES = {"_rels", "[content_types].xml", "appxblockmap.xml", "appxsignature.p7x", "appxmetadata"}
+_WIN_RESERVED_STEMS = {"con", "prn", "aux", "nul"} | {f"com{i}" for i in range(1, 10)} | {f"lpt{i}" for i in range(1, 10)}
+
+
+def _assert_msix_stage_opc_clean(stage_dir: Path) -> None:
+    violations: list[str] = []
+    for item in sorted(stage_dir.rglob("*")):
+        rel = item.relative_to(stage_dir)
+        for part in rel.parts:
+            low = part.lower()
+            stem = low.split(".", 1)[0]
+            reasons: list[str] = []
+            if low in _OPC_RESERVED_NAMES:
+                reasons.append("opc_reserved")
+            if "[" in part or "]" in part:
+                reasons.append("brackets")
+            if part.startswith((".", " ")) or part.endswith((".", " ")):
+                reasons.append("edge_dot_or_space")
+            if stem in _WIN_RESERVED_STEMS:
+                reasons.append("windows_reserved")
+            if reasons:
+                violations.append(f"{rel.as_posix()} ({', '.join(reasons)})")
+                break
+    if violations:
+        preview = "\n  ".join(violations[:20])
+        raise RuntimeError(
+            f"MSIX stage contains {len(violations)} OPC/MakeAppx-incompatible path(s):\n  {preview}"
+        )
+
+
+def _strip_priconfig_packaging(priconfig_path: Path) -> None:
+    tree = ET.parse(priconfig_path)
+    root = tree.getroot()
+    if root.tag.startswith("{") and "}" in root.tag:
+        ns_uri = root.tag[1:root.tag.index("}")]
+        ET.register_namespace("", ns_uri)
+    for child in list(root):
+        if child.tag.rsplit("}", 1)[-1].lower() == "packaging":
+            root.remove(child)
+    tree.write(priconfig_path, encoding="utf-8", xml_declaration=True)
+
+
 def _pack_msix_with_sdk(stage_dir: Path, out_msix: Path) -> bool:
     makepri = _find_windows_sdk_tool("makepri.exe")
     makeappx = _find_windows_sdk_tool("makeappx.exe")
     if not makepri or not makeappx:
         return False
 
+    stage_dir = stage_dir.resolve()
+    out_msix = out_msix.resolve()
+    _assert_msix_stage_opc_clean(stage_dir)
+
     out_msix.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(suffix=".xml", delete=False) as tf:
-        priconfig = Path(tf.name)
-    try:
+    for stale_pri in stage_dir.glob("resources*.pri"):
+        stale_pri.unlink(missing_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="maru_pri_") as tmp_dir_str:
+        tmp_dir = Path(tmp_dir_str).resolve()
+        priconfig = tmp_dir / "priconfig.xml"
+        pri_root = tmp_dir / "pri_root"
+        pri_root.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(stage_dir / "AppxManifest.xml", pri_root / "AppxManifest.xml")
+        shutil.copytree(stage_dir / "Assets", pri_root / "Assets")
+
         subprocess.run(
             [makepri, "createconfig", "/cf", str(priconfig), "/dq", "ko-KR", "/o"],
             check=True,
         )
+        _strip_priconfig_packaging(priconfig)
         subprocess.run(
             [
                 makepri,
                 "new",
                 "/pr",
-                str(stage_dir),
+                str(pri_root),
                 "/cf",
                 str(priconfig),
                 "/mn",
-                str(stage_dir / "AppxManifest.xml"),
+                str(pri_root / "AppxManifest.xml"),
                 "/of",
                 str(stage_dir / "resources.pri"),
                 "/o",
             ],
             check=True,
         )
-    finally:
-        priconfig.unlink(missing_ok=True)
+
+    generated_pris = sorted(p.name for p in stage_dir.glob("resources*.pri"))
+    if generated_pris != ["resources.pri"]:
+        raise RuntimeError(f"Expected single resources.pri, found: {generated_pris}")
 
     subprocess.run(
         [makeappx, "pack", "/d", str(stage_dir), "/p", str(out_msix), "/o"],
@@ -437,6 +520,11 @@ def stage_msix_payload(
         shutil.copy2(py_file, md_dst / py_file.name)
 
     _copy_tree_no_pycache(runtime_src, stage_dir / "runtime")
+    shutil.rmtree(
+        stage_dir / "runtime" / "Lib" / "site-packages" / "docx" / "templates" / "default-docx-template",
+        ignore_errors=True,
+    )
+    _assert_msix_stage_opc_clean(stage_dir)
     _write_crlf_ascii_bat(pack_root / "pack_msix.bat", PACK_MSIX_BAT_LINES)
 
     if out_zip is not None:

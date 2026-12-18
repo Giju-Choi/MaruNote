@@ -345,6 +345,10 @@ def _prune_and_audit_runtime() -> None:
     for exe_dir in ("scripts",):
         _rm_path(site_packages / "shiboken6" / exe_dir)
 
+    # Remove unused unpacked python-docx template directory (contains [Content_Types].xml & _rels/
+    # which break MSIX/OPC MakeAppx packaging with 0x8007007b; python-docx uses templates/default.docx)
+    _rm_path(site_packages / "docx" / "templates" / "default-docx-template")
+
     # 2. Remove unused Qt*.pyd modules
     for pyd in pyside_dir.glob("Qt*.pyd"):
         stem = pyd.name.split(".", 1)[0].lower()

@@ -1359,4 +1359,63 @@ def test_msix_manifest_compliance_and_license_files():
         assert req in update_nsi
 
 
+def test_msix_packaging_opc_guard_and_single_pri_config(tmp_path):
+    import xml.etree.ElementTree as ET
+
+    from installer.build_msix import (
+        PACK_MSIX_BAT_LINES,
+        _assert_msix_stage_opc_clean,
+        _strip_priconfig_packaging,
+    )
+
+    stage = tmp_path / "stage"
+    (stage / "Assets").mkdir(parents=True)
+    (stage / "AppxManifest.xml").write_text("<Package/>", encoding="utf-8")
+    (stage / "Assets" / "StoreLogo.scale-100.png").write_bytes(b"\x89PNG")
+    docx_templates = stage / "runtime" / "Lib" / "site-packages" / "docx" / "templates"
+    docx_templates.mkdir(parents=True)
+    (docx_templates / "default.docx").write_bytes(b"PK")
+    _assert_msix_stage_opc_clean(stage)
+
+    bad_template = docx_templates / "default-docx-template" / "_rels"
+    bad_template.mkdir(parents=True)
+    (bad_template / ".rels").write_text("<Relationships/>", encoding="utf-8")
+    try:
+        _assert_msix_stage_opc_clean(stage)
+    except RuntimeError as exc:
+        assert "_rels" in str(exc)
+    else:
+        raise AssertionError("Expected RuntimeError for OPC-reserved _rels path")
+
+    bad_template.parent.joinpath("[Content_Types].xml").write_text("<Types/>", encoding="utf-8")
+    try:
+        _assert_msix_stage_opc_clean(stage)
+    except RuntimeError as exc:
+        assert "[Content_Types].xml" in str(exc) or "_rels" in str(exc)
+    else:
+        raise AssertionError("Expected RuntimeError for [Content_Types].xml path")
+
+    for enc in ("utf-8", "utf-16"):
+        sample_xml = (
+            f'<?xml version="1.0" encoding="{enc}"?>'
+            '<resources targetOsVersion="10.0.0" majorVersion="1">'
+            '<packaging><autoResourcePackage qualifier="Scale"/></packaging>'
+            '<index root="\\"><default><qualifier name="Language" value="ko-KR"/></default></index>'
+            '</resources>'
+        )
+        cfg = tmp_path / f"priconfig_{enc}.xml"
+        cfg.write_bytes(sample_xml.encode(enc))
+        _strip_priconfig_packaging(cfg)
+        parsed = ET.parse(cfg).getroot()
+        tags = [c.tag.rsplit("}", 1)[-1].lower() for c in parsed]
+        assert "packaging" not in tags
+        assert "index" in tags
+
+    bat_text = "\r\n".join(PACK_MSIX_BAT_LINES)
+    bat_text.encode("ascii")
+    assert "PRI_ROOT" in bat_text
+    assert "RemoveChild" in bat_text
+
+
+
 

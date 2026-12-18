@@ -91,6 +91,9 @@ jobs:
               names = set(zf.namelist())
               for req in ("AppxManifest.xml", "resources.pri", "AppxBlockMap.xml", "[Content_Types].xml", "MaruNote.exe"):
                   assert req in names, f"Missing {req} in MSIX"
+              assert not any(n.startswith("resources.scale-") for n in names), "Unexpected split PRI files in MSIX"
+              assert "Assets/StoreLogo.scale-100.png" in names and "Assets/Square44x44Logo.targetsize-256_altform-unplated.png" in names
+              assert not any("default-docx-template" in n for n in names)
               print("Key MSIX entries verified:", ", ".join(sorted(["AppxManifest.xml", "resources.pri", "AppxBlockMap.xml", "[Content_Types].xml", "MaruNote.exe"])))
           PY
 
