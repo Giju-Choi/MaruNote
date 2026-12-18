@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="maruBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+    <linearGradient id="maruFold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E0F2FE"/>
+      <stop offset="100%" stop-color="#BAE6FD"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#maruBg)"/>
+  <path d="M32 28h46l18 18v54a8 8 0 0 1-8 8H32a8 8 0 0 1-8-8V36a8 8 0 0 1 8-8z" fill="#FFFFFF"/>
+  <path d="M78 28v14a4 4 0 0 0 4 4h14z" fill="url(#maruFold)"/>
+  <path d="M40 84V54l16 18 16-18v30" fill="none" stroke="#1D4ED8" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M40 94h44" fill="none" stroke="#38BDF8" stroke-width="5" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,82 @@
+name: Build Microsoft Store MSIX
+
+on:
+  workflow_dispatch:
+    inputs:
+      create_github_release_asset:
+        description: Attach MSIX to matching tag release (only on tag builds)
+        required: false
+        default: 'true'
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-msix:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up MSVC and Windows SDK
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Add MinGW64 tools to PATH
+        shell: pwsh
+        run: |
+          foreach ($dir in @(
+            "C:\msys64\mingw64\bin",
+            "C:\msys64\ucrt64\bin",
+            "C:\ProgramData\mingw64\mingw64\bin"
+          )) {
+            if (Test-Path $dir) {
+              $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+
+      - name: Install build and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest pillow
+
+      - name: Run unit and GUI test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -v
+
+      - name: Compute MSIX package version
+        id: ver
+        shell: pwsh
+        run: |
+          $appVer = python -c "import md_editor; print(md_editor.__version__)"
+          $msixVer = python -c "import md_editor; from md_editor.updater import version_to_msix_quad; print(version_to_msix_quad(md_editor.__version__))"
+          "app_version=$appVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "msix_version=$msixVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Build MSIX assets, runtime stage, and Store package
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: >
+          python installer/build_msix.py
+          --out-msix "dist/MaruNote-${{ steps.ver.outputs.app_version }}-x64.msix"
+          --out-zip "dist/MaruNote-MSIX-Stage-${{ steps.ver.outputs.app_version }}.zip"
+
+      - name: Upload MSIX Store package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MaruNote-${{ steps.ver.outputs.app_version }}-MSIX
+          path: |
+            dist/MaruNote-${{ steps.ver.outputs.app_version }}-x64.msix
+            dist/MaruNote-MSIX-Stage-${{ steps.ver.outputs.app_version }}.zip
+
+      - name: Attach MSIX to GitHub Release on version tags
+        if: startsWith(github.ref, 'refs/tags/v') && inputs.create_github_release_asset != 'false'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/MaruNote-${{ steps.ver.outputs.app_version }}-x64.msix

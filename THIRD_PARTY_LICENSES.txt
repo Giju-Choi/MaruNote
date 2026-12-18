@@ -1,0 +1,138 @@
+Maru Note (마루 노트) — Open Source & Third-Party Notices
+=========================================================
+
+Application: Maru Note (마루 노트)
+Publisher:   ARA Soft
+License:     GNU Affero General Public License v3.0 (GNU AGPL-3.0)
+Repository:  https://github.com/Giju-Choi/MaruNote
+
+Full GNU AGPL-3.0 text is provided in the accompanying `LICENSE` file.
+
+----------------------------------------------------------------------
+1. Qt / PySide6-Essentials & shiboken6 (LGPL-3.0 Dynamic Linking Notice)
+----------------------------------------------------------------------
+Components:
+  - PySide6-Essentials 6.12.1  (SPDX: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only OR Qt-Commercial)
+  - shiboken6 6.12.1           (SPDX: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only OR Qt-Commercial)
+  - Upstream Source: https://code.qt.io/cgit/pyside/pyside-setup.git/
+
+Compliance Notice (LGPL-3.0 Section 4):
+  Maru Note uses PySide6-Essentials and shiboken6 dynamically via unmodified
+  shared libraries located in `runtime/Lib/site-packages/PySide6` and
+  `runtime/Lib/site-packages/shiboken6`. Users may inspect, modify, or replace
+  compatible versions of these shared libraries for debugging or relinking
+  purposes. Combined source code for Maru Note itself is published under
+  GNU AGPL-3.0 at https://github.com/Giju-Choi/MaruNote.
+
+----------------------------------------------------------------------
+2. PyMuPDF & MuPDF (GNU AGPL-3.0)
+----------------------------------------------------------------------
+Component:   PyMuPDF 1.28.2 (fitz) with bundled MuPDF library
+License:     GNU Affero General Public License v3.0 (GNU AGPL-3.0)
+             (Dual-licensed upstream: GNU AGPL-3.0 or Artifex Commercial License)
+Upstream:    https://github.com/pymupdf/PyMuPDF
+
+  Maru Note exercises PyMuPDF strictly under the GNU AGPL-3.0 license and
+  distributes its corresponding source code under GNU AGPL-3.0.
+
+----------------------------------------------------------------------
+3. Python 3.12 Embeddable Runtime & typing_extensions (PSF-2.0)
+----------------------------------------------------------------------
+Components:
+  - Python 3.12 Embeddable Package for Windows x64
+  - typing_extensions 4.16.0
+License:     Python Software Foundation License Version 2 (PSF-2.0)
+Upstream:    https://docs.python.org/3/license.html
+
+----------------------------------------------------------------------
+4. Python-Markdown 3.11.4 (BSD-3-Clause)
+----------------------------------------------------------------------
+Copyright 2007, 2008 The Python Markdown Project (v. 1.7 and later)
+Copyright 2004, 2005, 2006 Yuri Takhteyev (v. 0.2-1.6b)
+Copyright 2004 Manfred Stienstra (the original version)
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+3. Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED.
+
+----------------------------------------------------------------------
+5. Beautiful Soup 4 (beautifulsoup4 4.15.0) & soupsieve 4.1.5 (MIT)
+----------------------------------------------------------------------
+beautifulsoup4 — Copyright (c) Leonard Richardson
+soupsieve      — Copyright (c) 2018 - 2026 Isaac Muse <isaacmuse@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+----------------------------------------------------------------------
+6. python-docx 1.2.0 (MIT)
+----------------------------------------------------------------------
+Copyright (c) 2013 Steve Canny, https://github.com/scanny
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+----------------------------------------------------------------------
+7. lxml 6.2.1 (BSD-3-Clause)
+----------------------------------------------------------------------
+Copyright (c) Infrae and contributors (see lxml-6.2.1.dist-info/licenses/LICENSES.txt)
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+3. Neither the name of Infrae nor the names of its contributors may be used
+   to endorse or promote products derived from this software without specific
+   prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED.
