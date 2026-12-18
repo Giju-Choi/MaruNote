@@ -50,7 +50,7 @@ jobs:
       - name: Run Windows unit and MSIX compliance tests
         timeout-minutes: 5
         env:
-          QT_QPA_PLATFORM: offscreen
+          QT_QPA_PLATFORM: windows
         run: python -X faulthandler -m pytest tests/test_md_codec.py -v -o faulthandler_timeout=45
 
       - name: Run Windows MSIX Store mode GUI test
@@ -78,6 +78,7 @@ jobs:
           --out-zip "dist/MaruNote-MSIX-Stage-${{ steps.ver.outputs.app_version }}.zip"
 
       - name: Verify built MSIX archive contents
+        shell: bash
         env:
           MSIX_PATH: dist/MaruNote-${{ steps.ver.outputs.app_version }}-x64.msix
         run: |
