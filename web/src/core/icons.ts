@@ -63,6 +63,7 @@ const ICON_PATHS: Record<string, string> = {
   drive: '<polygon points="9 3 15 3 22 15 19 20 5 20 2 15"/><line x1="9" y1="3" x2="15.5" y2="15"/><line x1="2" y1="15" x2="22" y2="15"/>',
   onedrive: '<path d="M17.5 19H7a4.5 4.5 0 0 1-.8-8.93A5.5 5.5 0 0 1 16.9 9a4 4 0 0 1 .6 10z"/>',
   dropbox: '<polygon points="12 2 6 6 12 10 6 14 12 18 18 14 12 10 18 6"/>',
+  compare: '<rect x="3" y="4" width="7" height="16" rx="1.5"/><rect x="14" y="4" width="7" height="16" rx="1.5"/><line x1="5.5" y1="9" x2="7.5" y2="9"/><line x1="16.5" y1="9" x2="18.5" y2="9"/><line x1="5.5" y1="13" x2="7.5" y2="13"/><line x1="16.5" y1="13" x2="18.5" y2="13"/>',
 };
 
 export function iconSvg(name: keyof typeof ICON_PATHS, size = 18): string {

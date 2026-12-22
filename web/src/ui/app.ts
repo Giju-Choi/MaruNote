@@ -17,6 +17,7 @@ import { extractPdfToMarkdown, openPdfDocument, renderPdfPageToCanvas } from '..
 import type {
   AppSettings,
   BreadcrumbItem,
+  CompareTabData,
   DocumentTabState,
   EditorMode,
   FileContent,
@@ -40,6 +41,7 @@ import {
 import { OneDriveProvider } from '../storage/onedriveProvider';
 import type { StorageProvider } from '../storage/provider';
 import { VaultProvider } from '../storage/vaultProvider';
+import { CompareView } from './compareView';
 import {
   clearSelectionFormatting,
   insertBlockSnippet,
@@ -136,6 +138,8 @@ export class MaruNoteWebApp {
   private pdfCanvasEl!: HTMLCanvasElement;
   private pdfPageLabelEl!: HTMLElement;
   private pdfZoomLabelEl!: HTMLElement;
+  private compareStageEl!: HTMLElement;
+  private compareView!: CompareView;
   private tabsScrollEl!: HTMLElement;
   private statusPathEl!: HTMLElement;
   private statusCursorEl!: HTMLElement;
@@ -147,6 +151,7 @@ export class MaruNoteWebApp {
   private cloudDotEl!: HTMLElement;
   private exportMenuEl!: HTMLElement;
   private cloudModalEl!: HTMLElement;
+  private appModalEl!: HTMLElement;
   private toastContainerEl!: HTMLElement;
 
   constructor(root: HTMLElement) {
@@ -211,6 +216,10 @@ export class MaruNoteWebApp {
           </div>
 
           <div class="header-group">
+            <button type="button" class="icon-btn" id="btn-compare" title="문서 비교 / 원문↔수정본 비교" aria-label="문서 비교">
+              ${iconSvg('compare', 17)}
+              <span class="hide-narrow">비교</span>
+            </button>
             <button type="button" class="icon-btn" id="btn-find" title="찾기/바꾸기 (Ctrl+F)" aria-label="찾기 및 바꾸기">
               ${iconSvg('search', 17)}
             </button>
@@ -333,6 +342,8 @@ export class MaruNoteWebApp {
                 <canvas class="pdf-canvas" id="pdf-canvas"></canvas>
               </div>
             </section>
+
+            <section class="compare-stage is-hidden" id="compare-stage" aria-label="문서 비교"></section>
           </main>
         </div>
 
@@ -360,6 +371,7 @@ export class MaruNoteWebApp {
       </div>
 
       <div class="modal-backdrop is-hidden" id="cloud-modal" role="dialog" aria-modal="true" aria-labelledby="cloud-modal-title"></div>
+      <div class="modal-backdrop is-hidden" id="app-modal" role="dialog" aria-modal="true"></div>
       <div class="toast-container" id="toast-container" aria-live="polite"></div>
     `;
 
@@ -405,6 +417,76 @@ export class MaruNoteWebApp {
     this.pdfCanvasEl = this.q('#pdf-canvas');
     this.pdfPageLabelEl = this.q('#pdf-page-label');
     this.pdfZoomLabelEl = this.q('#pdf-zoom-label');
+    this.compareStageEl = this.q('#compare-stage');
+    this.compareView = new CompareView(this.compareStageEl, {
+      onSwap: (data) => {
+        const tab = this.getActiveTab();
+        if (!tab || tab.kind !== 'compare' || !tab.compareData) return;
+        tab.compareData = {
+          ...data,
+          leftTitle: data.rightTitle,
+          rightTitle: data.leftTitle,
+          leftText: data.rightText,
+          rightText: data.leftText,
+          leftSourceTabId: data.rightSourceTabId,
+          rightSourceTabId: data.leftSourceTabId,
+        };
+        this.compareView.render(tab.compareData);
+      },
+      onRefresh: (data) => {
+        const tab = this.getActiveTab();
+        if (!tab || tab.kind !== 'compare' || !tab.compareData) return;
+        if (data.mode === 'original-vs-draft' && data.sourceTabId) {
+          const src = this.tabs.find((t) => t.tabId === data.sourceTabId);
+          if (src) {
+            data.leftText = src.savedContent;
+            data.rightText = src.content;
+          }
+        } else {
+          if (data.leftSourceTabId) {
+            const l = this.tabs.find((t) => t.tabId === data.leftSourceTabId);
+            if (l) data.leftText = l.content;
+          }
+          if (data.rightSourceTabId) {
+            const r = this.tabs.find((t) => t.tabId === data.rightSourceTabId);
+            if (r) data.rightText = r.content;
+          }
+        }
+        this.compareView.render(data);
+        this.toast('비교 내용을 새로고침했습니다.');
+      },
+      onApplyWhitespaceToOriginal: (sourceTabId, mergedText, appliedCount, skippedTextCount) => {
+        const src = this.tabs.find((t) => t.tabId === sourceTabId);
+        if (!src) {
+          this.toast('원본 문서 탭이 이미 닫혔습니다.', true);
+          return;
+        }
+        if (appliedCount === 0) {
+          this.toast('적용할 공백·줄바꿈 변경이 없습니다.');
+          return;
+        }
+        const msg = skippedTextCount > 0
+          ? `공백·줄바꿈 변경 ${appliedCount}건을 원문에 반영합니다.\n(텍스트 변경 ${skippedTextCount}건은 제외됩니다.)\n계속할까요?`
+          : `공백·줄바꿈 변경 ${appliedCount}건을 원문에 반영할까요?`;
+        if (!window.confirm(msg)) return;
+        void this.applyWhitespaceMergeToSource(src, mergedText, appliedCount);
+      },
+      onSaveDraftToOriginal: (sourceTabId) => {
+        const src = this.tabs.find((t) => t.tabId === sourceTabId);
+        if (!src) {
+          this.toast('원본 문서 탭이 이미 닫혔습니다.', true);
+          return;
+        }
+        void this.saveTabById(src.tabId).then(() => {
+          const cmp = this.getActiveTab();
+          if (cmp && cmp.kind === 'compare' && cmp.compareData?.sourceTabId === src.tabId) {
+            cmp.compareData.leftText = src.savedContent;
+            cmp.compareData.rightText = src.content;
+            this.compareView.render(cmp.compareData);
+          }
+        });
+      },
+    });
     this.tabsScrollEl = this.q('#tabs-scroll');
     this.statusPathEl = this.q('#status-path');
     this.statusCursorEl = this.q('#status-cursor');
@@ -416,6 +498,7 @@ export class MaruNoteWebApp {
     this.cloudDotEl = this.q('#cloud-dot');
     this.exportMenuEl = this.q('#export-menu');
     this.cloudModalEl = this.q('#cloud-modal');
+    this.appModalEl = this.q('#app-modal');
     this.toastContainerEl = this.q('#toast-container');
   }
 
@@ -438,6 +521,7 @@ export class MaruNoteWebApp {
     this.q('#btn-new').addEventListener('click', () => void this.createNewDocument());
     this.q('#btn-open-local').addEventListener('click', () => void this.openLocalFiles());
     this.q('#btn-save').addEventListener('click', () => void this.saveActiveTab());
+    this.q('#btn-compare').addEventListener('click', () => void this.openCompareModal());
     this.q('#btn-find').addEventListener('click', () => this.toggleFindBar());
     this.q('#btn-find-close').addEventListener('click', () => this.toggleFindBar(false));
     this.themeBtnEl.addEventListener('click', () => this.cycleTheme());
@@ -456,6 +540,10 @@ export class MaruNoteWebApp {
       this.exportMenuEl.classList.add('is-hidden');
       const tab = this.getActiveTab();
       if (!tab) return;
+      if (tab.kind === 'compare') {
+        this.toast('비교 탭은 내보내기를 지원하지 않습니다.');
+        return;
+      }
       const fmt = btn.dataset.export as 'md' | 'txt' | 'html' | 'pdf';
       exportDocument(fmt, tab.name, tab.content, this.settings.theme);
       this.toast(fmt === 'pdf' ? '인쇄 / PDF 저장 창을 열었습니다.' : `${fmt.toUpperCase()} 파일로 내보냈습니다.`);
@@ -593,9 +681,12 @@ export class MaruNoteWebApp {
       this.schedulePersist();
     });
 
-    // Cloud modal dismiss on backdrop click
+    // Modal dismiss on backdrop click
     this.cloudModalEl.addEventListener('click', (e) => {
       if (e.target === this.cloudModalEl) this.cloudModalEl.classList.add('is-hidden');
+    });
+    this.appModalEl.addEventListener('click', (e) => {
+      if (e.target === this.appModalEl) this.appModalEl.classList.add('is-hidden');
     });
 
     // Online/offline status
@@ -865,6 +956,12 @@ export class MaruNoteWebApp {
   private async saveActiveTab(): Promise<void> {
     const tab = this.getActiveTab();
     if (!tab) return;
+    await this.saveTabById(tab.tabId);
+  }
+
+  private async saveTabById(tabId: string): Promise<void> {
+    const tab = this.tabs.find((t) => t.tabId === tabId);
+    if (!tab || tab.kind === 'compare') return;
     if (tab.kind === 'pdf') {
       if (tab.pdfBytes) {
         const provider = this.providers[tab.provider];
@@ -1148,7 +1245,7 @@ export class MaruNoteWebApp {
     this.persistTimer = window.setTimeout(() => {
       const payload: PersistedSession = {
         tabs: this.tabs
-          .filter((t) => t.kind !== 'pdf')
+          .filter((t) => t.kind !== 'pdf' && t.kind !== 'compare')
           .map((t) => ({
             tabId: t.tabId,
             provider: t.provider,
@@ -1188,7 +1285,15 @@ export class MaruNoteWebApp {
 
   private renderModeSwitch(): void {
     const tab = this.getActiveTab();
-    if (!tab || tab.kind === 'pdf') {
+    if (!tab) {
+      this.modeSwitchEl.innerHTML = `<span style="padding:0 10px;font-size:12px;color:var(--muted);font-weight:600;">Maru Note</span>`;
+      return;
+    }
+    if (tab.kind === 'compare') {
+      this.modeSwitchEl.innerHTML = `<span style="padding:0 10px;font-size:12px;color:#7C3AED;font-weight:700;">문서 비교</span>`;
+      return;
+    }
+    if (tab.kind === 'pdf') {
       this.modeSwitchEl.innerHTML = `<span style="padding:0 10px;font-size:12px;color:var(--muted);font-weight:600;">PDF 뷰어</span>`;
       return;
     }
@@ -1230,6 +1335,7 @@ export class MaruNoteWebApp {
     if (!tab) {
       this.editorStageEl.classList.remove('is-hidden', 'is-split');
       this.pdfStageEl.classList.add('is-hidden');
+      this.compareStageEl.classList.add('is-hidden');
       this.paneWysiwygEl.classList.add('is-hidden');
       this.paneEditorEl.classList.add('is-hidden');
       this.splitDividerEl.classList.add('is-hidden');
@@ -1250,13 +1356,24 @@ export class MaruNoteWebApp {
       return;
     }
 
+    if (tab.kind === 'compare' && tab.compareData) {
+      this.editorStageEl.classList.add('is-hidden');
+      this.pdfStageEl.classList.add('is-hidden');
+      this.docTagBarEl.classList.add('is-hidden');
+      this.compareStageEl.classList.remove('is-hidden');
+      this.compareView.render(tab.compareData);
+      return;
+    }
+
     if (tab.kind === 'pdf') {
       this.editorStageEl.classList.add('is-hidden');
+      this.compareStageEl.classList.add('is-hidden');
       this.pdfStageEl.classList.remove('is-hidden');
       void this.renderPdfStage(tab);
       return;
     }
 
+    this.compareStageEl.classList.add('is-hidden');
     this.pdfStageEl.classList.add('is-hidden');
     this.editorStageEl.classList.remove('is-hidden');
     this.editorStageEl.classList.toggle('is-split', tab.mode === 'split');
@@ -1281,7 +1398,7 @@ export class MaruNoteWebApp {
 
   private renderPreview(): void {
     const tab = this.getActiveTab();
-    if (!tab || tab.kind === 'pdf') return;
+    if (!tab || tab.kind === 'pdf' || tab.kind === 'compare') return;
     if (tab.kind === 'markdown') {
       this.previewContentEl.innerHTML = renderMarkdownHtml(tab.content);
     } else {
@@ -1367,7 +1484,14 @@ export class MaruNoteWebApp {
         }</span>`;
       })
       .join('');
-    this.docTagBarEl.innerHTML = `${iconSvg('tag', 13)}${chips}<input type="text" class="doc-tag-input" id="doc-tag-input" placeholder="+ 태그 입력" />`;
+    const compareDraftBtn = tab.dirty
+      ? `<button type="button" class="small-btn" id="btn-tagbar-compare-draft" style="margin-left:auto;height:22px;padding:0 8px;font-size:11px;">원문 비교</button>`
+      : '';
+    this.docTagBarEl.innerHTML = `${iconSvg('tag', 13)}${chips}<input type="text" class="doc-tag-input" id="doc-tag-input" placeholder="+ 태그 입력" />${compareDraftBtn}`;
+
+    this.docTagBarEl.querySelector('#btn-tagbar-compare-draft')?.addEventListener('click', () => {
+      this.openDraftCompareForActiveTab();
+    });
 
     this.docTagBarEl.querySelectorAll<HTMLButtonElement>('[data-rm-tag]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1403,11 +1527,13 @@ export class MaruNoteWebApp {
   private renderTabs(): void {
     const html = this.tabs
       .map((t) => {
-        const src = SOURCE_BADGES[t.provider].short;
+        const isCompare = t.kind === 'compare';
+        const src = isCompare ? '비교' : SOURCE_BADGES[t.provider].short;
+        const srcTitle = isCompare ? '문서 비교' : SOURCE_BADGES[t.provider].label;
         const active = t.tabId === this.activeTabId ? 'is-active' : '';
         return `
-          <div class="tab-item ${active}" data-tab-id="${t.tabId}" role="tab" aria-selected="${Boolean(active)}">
-            <span class="tab-src" title="${SOURCE_BADGES[t.provider].label}">${src}</span>
+          <div class="tab-item ${active} ${isCompare ? 'is-compare' : ''}" data-tab-id="${t.tabId}" role="tab" aria-selected="${Boolean(active)}">
+            <span class="tab-src ${isCompare ? 'is-compare' : ''}" title="${srcTitle}">${src}</span>
             <span class="tab-title" title="${escapeHtml(t.displayPath)}">${escapeHtml(t.name)}</span>
             ${t.dirty ? '<span class="tab-dirty" title="저장되지 않은 변경"></span>' : ''}
             <button type="button" class="tab-close" data-close-tab="${t.tabId}" title="탭 닫기" aria-label="${escapeHtml(t.name)} 닫기">×</button>
@@ -1782,8 +1908,9 @@ export class MaruNoteWebApp {
 
   private updateStatsStatus(): void {
     const tab = this.getActiveTab();
-    if (!tab || tab.kind === 'pdf') {
-      this.statusStatsEl.textContent = tab?.kind === 'pdf' ? 'PDF 문서' : '0자 · 0단어';
+    if (!tab || tab.kind === 'pdf' || tab.kind === 'compare') {
+      this.statusStatsEl.textContent =
+        tab?.kind === 'pdf' ? 'PDF 문서' : tab?.kind === 'compare' ? '문서 비교' : '0자 · 0단어';
       return;
     }
     const stats = computeStats(tab.content);
@@ -1927,6 +2054,230 @@ export class MaruNoteWebApp {
         this.openCloudModal();
         this.toast(`${this.providers[id].label} 연결을 해제했습니다.`);
       });
+    });
+  }
+
+  private async applyWhitespaceMergeToSource(
+    src: DocumentTabState,
+    mergedText: string,
+    appliedCount: number,
+  ): Promise<void> {
+    try {
+      if (!src.isEphemeral && src.fileId) {
+        await this.providers[src.provider].saveFile(src.fileId, mergedText);
+      }
+      src.savedContent = mergedText;
+      src.dirty = src.content !== src.savedContent;
+      const cmp = this.getActiveTab();
+      if (cmp && cmp.kind === 'compare' && cmp.compareData?.sourceTabId === src.tabId) {
+        cmp.compareData.leftText = src.savedContent;
+        cmp.compareData.rightText = src.content;
+        this.compareView.render(cmp.compareData);
+      }
+      this.renderTabs();
+      this.schedulePersist();
+      this.toast(`공백·줄바꿈 ${appliedCount}건을 원문에 반영했습니다.`);
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : '원문 반영에 실패했습니다.', true);
+    }
+  }
+
+  private openDraftCompareForActiveTab(): void {
+    const src = this.getActiveTab();
+    if (!src || src.kind === 'pdf' || src.kind === 'compare') return;
+    const existing = this.tabs.find(
+      (t) => t.kind === 'compare' && t.compareData?.mode === 'original-vs-draft' && t.compareData.sourceTabId === src.tabId,
+    );
+    if (existing && existing.compareData) {
+      existing.compareData.leftText = src.savedContent;
+      existing.compareData.rightText = src.content;
+      this.activeTabId = existing.tabId;
+      this.renderAll();
+      return;
+    }
+    const compareData: CompareTabData = {
+      mode: 'original-vs-draft',
+      leftTitle: `${src.name} (원문)`,
+      rightTitle: `${src.name} (수정본)`,
+      leftText: src.savedContent,
+      rightText: src.content,
+      sourceTabId: src.tabId,
+    };
+    const tab: DocumentTabState = {
+      tabId: `cmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      provider: src.provider,
+      fileId: '',
+      parentId: src.parentId,
+      name: `${src.name} (원문↔수정본)`,
+      displayPath: `문서 비교 / ${src.name} (원문 ↔ 수정본)`,
+      kind: 'compare',
+      content: '',
+      savedContent: '',
+      compareData,
+      dirty: false,
+      mode: 'read',
+      tags: [],
+      scrollRatio: 0,
+      pdfPage: 1,
+      pdfZoom: 1,
+    };
+    this.tabs.push(tab);
+    this.activeTabId = tab.tabId;
+    this.renderAll();
+  }
+
+  private openFilesCompareTab(
+    left: { title: string; text: string; sourceTabId?: string },
+    right: { title: string; text: string; sourceTabId?: string },
+  ): void {
+    const compareData: CompareTabData = {
+      mode: 'files',
+      leftTitle: left.title,
+      rightTitle: right.title,
+      leftText: left.text,
+      rightText: right.text,
+      leftSourceTabId: left.sourceTabId,
+      rightSourceTabId: right.sourceTabId,
+    };
+    const tab: DocumentTabState = {
+      tabId: `cmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      provider: 'vault',
+      fileId: '',
+      parentId: 'root',
+      name: `${left.title} ↔ ${right.title}`,
+      displayPath: `문서 비교 / ${left.title} ↔ ${right.title}`,
+      kind: 'compare',
+      content: '',
+      savedContent: '',
+      compareData,
+      dirty: false,
+      mode: 'read',
+      tags: [],
+      scrollRatio: 0,
+      pdfPage: 1,
+      pdfZoom: 1,
+    };
+    this.tabs.push(tab);
+    this.activeTabId = tab.tabId;
+    this.renderAll();
+  }
+
+  private async openCompareModal(): Promise<void> {
+    await this.refreshVaultTagCache();
+    const active = this.getActiveTab();
+    const canCompareDraft = Boolean(active && (active.kind === 'markdown' || active.kind === 'code'));
+
+    interface PickOption {
+      key: string;
+      label: string;
+      title: string;
+      text: string;
+      sourceTabId?: string;
+    }
+    const options: PickOption[] = [];
+    for (const t of this.tabs) {
+      if (t.kind === 'pdf' || t.kind === 'compare') continue;
+      options.push({
+        key: `tab:${t.tabId}`,
+        label: `[열린 탭] ${t.name}${t.dirty ? ' *' : ''}`,
+        title: t.name,
+        text: t.content,
+        sourceTabId: t.tabId,
+      });
+    }
+    for (const v of this.vaultDocsCache) {
+      if (options.some((o) => o.sourceTabId && this.tabs.find((t) => t.tabId === o.sourceTabId)?.fileId === v.entry.id)) {
+        continue;
+      }
+      options.push({
+        key: `vault:${v.entry.id}`,
+        label: `[보관함] ${v.entry.name}`,
+        title: v.entry.name,
+        text: v.content,
+      });
+    }
+
+    let pickedLocalB: { title: string; text: string } | null = null;
+    const optionHtml = (selectedIdx: number) =>
+      options
+        .map(
+          (o, idx) =>
+            `<option value="${escapeHtml(o.key)}" ${idx === selectedIdx ? 'selected' : ''}>${escapeHtml(o.label)}</option>`,
+        )
+        .join('');
+
+    this.appModalEl.innerHTML = `
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 class="modal-title">${iconSvg('compare', 18)} 문서 비교</h2>
+          <button type="button" class="icon-btn" id="btn-app-modal-close" aria-label="닫기">${iconSvg('close', 17)}</button>
+        </div>
+        <div class="modal-body">
+          ${canCompareDraft && active ? `
+            <div class="cloud-card">
+              <div class="cloud-card-head">
+                <div class="cloud-card-title">현재 문서: 원문 ↔ 수정본 비교</div>
+                <button type="button" class="small-btn accent" id="btn-cmp-draft-now">비교 열기</button>
+              </div>
+              <div class="cloud-card-sub">
+                <strong>${escapeHtml(active.name)}</strong> — ${active.dirty ? '저장되지 않은 변경 사항이 있습니다.' : '현재 원문과 동일합니다.'}
+                공백·줄바꿈 변경만 원문에 선택 반영할 수 있습니다.
+              </div>
+            </div>
+          ` : ''}
+
+          <div class="cloud-card">
+            <div class="cloud-card-title" style="margin-bottom:8px;">두 문서 비교</div>
+            <label style="font-size:12px;color:var(--muted);">문서 A (왼쪽)</label>
+            <select class="cloud-key-input" id="cmp-sel-a" style="margin-bottom:8px;">${optionHtml(0)}</select>
+            <label style="font-size:12px;color:var(--muted);">문서 B (오른쪽)</label>
+            <select class="cloud-key-input" id="cmp-sel-b" style="margin-bottom:8px;">${optionHtml(Math.min(1, options.length - 1))}</select>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <button type="button" class="small-btn" id="btn-cmp-pick-local-b">로컬 파일 선택...</button>
+              <span id="cmp-local-b-label" style="font-size:11.5px;color:var(--muted);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="small-btn" id="btn-cmp-cancel">취소</button>
+          <button type="button" class="small-btn accent" id="btn-cmp-open-files" ${options.length === 0 ? 'disabled' : ''}>비교 탭 열기</button>
+        </div>
+      </div>
+    `;
+    this.appModalEl.classList.remove('is-hidden');
+
+    const close = () => this.appModalEl.classList.add('is-hidden');
+    this.appModalEl.querySelector('#btn-app-modal-close')?.addEventListener('click', close);
+    this.appModalEl.querySelector('#btn-cmp-cancel')?.addEventListener('click', close);
+    this.appModalEl.querySelector('#btn-cmp-draft-now')?.addEventListener('click', () => {
+      close();
+      this.openDraftCompareForActiveTab();
+    });
+    this.appModalEl.querySelector('#btn-cmp-pick-local-b')?.addEventListener('click', () => {
+      const inp = document.createElement('input');
+      inp.type = 'file';
+      inp.accept = '.md,.markdown,.mdown,.mdx,.txt,.sql,.py,.bat,.cmd,.json,.yaml,.yml,.csv,.xml';
+      inp.onchange = async () => {
+        const file = inp.files?.[0];
+        if (!file) return;
+        const text = await file.text();
+        pickedLocalB = { title: file.name, text };
+        const lbl = this.appModalEl.querySelector('#cmp-local-b-label');
+        if (lbl) lbl.textContent = `선택됨: ${file.name}`;
+      };
+      inp.click();
+    });
+    this.appModalEl.querySelector('#btn-cmp-open-files')?.addEventListener('click', () => {
+      const selA = (this.appModalEl.querySelector('#cmp-sel-a') as HTMLSelectElement)?.value;
+      const selB = (this.appModalEl.querySelector('#cmp-sel-b') as HTMLSelectElement)?.value;
+      const optA = options.find((o) => o.key === selA);
+      const optB = pickedLocalB ?? options.find((o) => o.key === selB);
+      if (!optA || !optB) {
+        this.toast('비교할 두 문서를 선택해 주세요.', true);
+        return;
+      }
+      close();
+      this.openFilesCompareTab(optA, optB);
     });
   }
 
