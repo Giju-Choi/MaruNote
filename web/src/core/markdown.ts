@@ -231,7 +231,20 @@ function preprocessHighlights(markdownBody: string): string {
     .join('\n');
 }
 
-export function renderMarkdownHtml(markdown: string): string {
+export function combineFrontmatterAndBody(originalMarkdown: string, bodyMarkdown: string): string {
+  const parsed = parseFrontmatter(originalMarkdown);
+  if (!parsed.hasFrontmatter) return bodyMarkdown;
+  const eol = originalMarkdown.includes('\r\n') ? '\r\n' : '\n';
+  const normalizedBody = bodyMarkdown.replace(/^\r?\n+/, '');
+  const header = `---${eol}${parsed.rawHeader}${eol}---`;
+  return normalizedBody ? `${header}${eol}${eol}${normalizedBody}` : `${header}${eol}`;
+}
+
+export function renderMarkdownHtml(
+  markdown: string,
+  options?: { forWysiwyg?: boolean },
+): string {
+  const forWysiwyg = Boolean(options?.forWysiwyg);
   const { body } = parseFrontmatter(markdown);
   const prepared = preprocessHighlights(body);
   const rawHtml = marked.parse(prepared, { gfm: true, breaks: true }) as string;
@@ -261,22 +274,26 @@ export function renderMarkdownHtml(markdown: string): string {
     input.classList.add('maru-task-check');
     const parentLi = input.closest('li');
     if (parentLi) parentLi.classList.add('task-list-item');
+    const parentList = input.closest('ul, ol');
+    if (parentList) parentList.classList.add('contains-task-list');
     taskIdx += 1;
   });
 
-  // Add copy button wrapper to fenced code blocks
-  doc.querySelectorAll('pre').forEach((pre) => {
-    const wrapper = doc.createElement('div');
-    wrapper.className = 'code-block-wrap';
-    const copyBtn = doc.createElement('button');
-    copyBtn.type = 'button';
-    copyBtn.className = 'code-copy-btn';
-    copyBtn.setAttribute('data-copy-code', '1');
-    copyBtn.textContent = '복사';
-    pre.parentNode?.insertBefore(wrapper, pre);
-    wrapper.appendChild(copyBtn);
-    wrapper.appendChild(pre);
-  });
+  // Add copy button wrapper to fenced code blocks only outside WYSIWYG
+  if (!forWysiwyg) {
+    doc.querySelectorAll('pre').forEach((pre) => {
+      const wrapper = doc.createElement('div');
+      wrapper.className = 'code-block-wrap';
+      const copyBtn = doc.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'code-copy-btn';
+      copyBtn.setAttribute('data-copy-code', '1');
+      copyBtn.textContent = '복사';
+      pre.parentNode?.insertBefore(wrapper, pre);
+      wrapper.appendChild(copyBtn);
+      wrapper.appendChild(pre);
+    });
+  }
 
   // Open external links safely in new tab
   doc.querySelectorAll('a[href]').forEach((a) => {
@@ -286,6 +303,10 @@ export function renderMarkdownHtml(markdown: string): string {
       a.setAttribute('rel', 'noopener noreferrer');
     }
   });
+
+  if (forWysiwyg && !doc.body.innerHTML.trim()) {
+    return '<p><br></p>';
+  }
 
   return doc.body.innerHTML;
 }

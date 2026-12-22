@@ -46,6 +46,7 @@ import {
   prefixSelectedLines,
   wrapSelection,
 } from './editorHelpers';
+import { WysiwygController } from './wysiwygController';
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'light',
@@ -122,6 +123,9 @@ export class MaruNoteWebApp {
   private findMetaEl!: HTMLElement;
   private docTagBarEl!: HTMLElement;
   private editorStageEl!: HTMLElement;
+  private paneWysiwygEl!: HTMLElement;
+  private wysiwygEditorEl!: HTMLElement;
+  private wysiwyg!: WysiwygController;
   private paneEditorEl!: HTMLElement;
   private splitDividerEl!: HTMLElement;
   private panePreviewEl!: HTMLElement;
@@ -286,7 +290,18 @@ export class MaruNoteWebApp {
             <div class="doc-tag-bar" id="doc-tag-bar"></div>
 
             <div class="editor-stage" id="editor-stage">
-              <section class="pane-editor" id="pane-editor" aria-label="편집기">
+              <section class="pane-wysiwyg is-hidden" id="pane-wysiwyg" aria-label="WYSIWYG 편집기">
+                <div class="preview-scroll" id="wysiwyg-scroll">
+                  <article
+                    class="preview-content wysiwyg-surface"
+                    id="wysiwyg-editor"
+                    contenteditable="true"
+                    spellcheck="false"
+                    data-placeholder="여기에 문서를 작성하세요..."
+                  ></article>
+                </div>
+              </section>
+              <section class="pane-editor" id="pane-editor" aria-label="원문 편집기">
                 <textarea
                   id="editor-textarea"
                   class="editor-textarea"
@@ -360,6 +375,26 @@ export class MaruNoteWebApp {
     this.findMetaEl = this.q('#find-meta');
     this.docTagBarEl = this.q('#doc-tag-bar');
     this.editorStageEl = this.q('#editor-stage');
+    this.paneWysiwygEl = this.q('#pane-wysiwyg');
+    this.wysiwygEditorEl = this.q('#wysiwyg-editor');
+    this.wysiwyg = new WysiwygController(this.wysiwygEditorEl, {
+      getSourceMarkdown: () => this.getActiveTab()?.content ?? '',
+      onChange: (nextMarkdown) => {
+        const tab = this.getActiveTab();
+        if (!tab || tab.kind !== 'markdown') return;
+        tab.content = nextMarkdown;
+        tab.dirty = tab.content !== tab.savedContent;
+        tab.tags = extractAllTags(tab.content);
+        if (this.editorEl.value !== nextMarkdown) {
+          this.editorEl.value = nextMarkdown;
+        }
+        this.updateStatsStatus();
+        this.renderTabs();
+        this.renderDocTagBar();
+        if (this.settings.sidebarTab === 'toc') this.renderSidebar();
+        this.schedulePersist();
+      },
+    });
     this.paneEditorEl = this.q('#pane-editor');
     this.splitDividerEl = this.q('#split-divider');
     this.panePreviewEl = this.q('#pane-preview');
@@ -440,7 +475,12 @@ export class MaruNoteWebApp {
       });
     });
 
-    // Formatting ribbon
+    // Formatting ribbon — keep selection alive when clicking toolbar buttons
+    this.formatRibbonEl.addEventListener('mousedown', (e) => {
+      if ((e.target as HTMLElement).closest('.fmt-btn')) {
+        e.preventDefault();
+      }
+    });
     this.formatRibbonEl.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-fmt]');
       if (!btn) return;
@@ -616,6 +656,13 @@ export class MaruNoteWebApp {
     } else if (e.key === '\\' && this.getActiveTab()?.kind === 'markdown') {
       e.preventDefault();
       this.applyFormat('clear');
+    } else if (!e.defaultPrevented && key === 'z' && this.getActiveTab()?.kind === 'markdown' && this.getActiveTab()?.mode === 'wysiwyg') {
+      e.preventDefault();
+      if (e.shiftKey) this.wysiwyg.redo();
+      else this.wysiwyg.undo();
+    } else if (!e.defaultPrevented && key === 'y' && this.getActiveTab()?.kind === 'markdown' && this.getActiveTab()?.mode === 'wysiwyg') {
+      e.preventDefault();
+      this.wysiwyg.redo();
     } else if (e.shiftKey && key === 'w') {
       e.preventDefault();
       this.closeAllTabs();
@@ -664,13 +711,25 @@ export class MaruNoteWebApp {
       const saved = await this.vault.loadSession();
       if (saved && saved.tabs.length > 0) {
         this.settings = { ...DEFAULT_SETTINGS, ...saved.settings };
-        this.tabs = saved.tabs.map((t) => ({
-          ...t,
-          tags: t.kind === 'markdown' ? extractAllTags(t.content) : [],
-          scrollRatio: 0,
-          pdfPage: 1,
-          pdfZoom: 1.2,
-        }));
+        this.tabs = saved.tabs.map((t) => {
+          const rawMode = t.mode as string;
+          const normalizedMode: EditorMode =
+            rawMode === 'edit'
+              ? t.kind === 'markdown'
+                ? 'wysiwyg'
+                : 'raw'
+              : t.kind !== 'markdown' && (rawMode === 'wysiwyg' || rawMode === 'split')
+                ? 'raw'
+                : (rawMode as EditorMode);
+          return {
+            ...t,
+            mode: normalizedMode,
+            tags: t.kind === 'markdown' ? extractAllTags(t.content) : [],
+            scrollRatio: 0,
+            pdfPage: 1,
+            pdfZoom: 1.2,
+          };
+        });
         this.activeTabId = saved.activeTabId ?? this.tabs[0].tabId;
         this.applyTheme(this.settings.theme);
         this.setZoom(this.settings.zoom, false);
@@ -714,7 +773,7 @@ export class MaruNoteWebApp {
     }
 
     const text = file.text ?? '';
-    const defaultMode: EditorMode = file.kind === 'markdown' ? (window.innerWidth >= 760 ? 'split' : 'read') : 'edit';
+    const defaultMode: EditorMode = file.kind === 'markdown' ? 'wysiwyg' : 'raw';
     const tab: DocumentTabState = {
       tabId: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       provider,
@@ -773,7 +832,7 @@ export class MaruNoteWebApp {
       content: initial,
       savedContent: '',
       dirty: true,
-      mode: window.innerWidth >= 760 ? 'split' : 'edit',
+      mode: 'wysiwyg',
       tags: [],
       scrollRatio: 0,
       pdfPage: 1,
@@ -783,7 +842,7 @@ export class MaruNoteWebApp {
     this.tabs.push(tab);
     this.activeTabId = tab.tabId;
     this.renderAll();
-    this.editorEl.focus();
+    this.wysiwyg.focus();
   }
 
   private async openLocalFiles(): Promise<void> {
@@ -851,6 +910,7 @@ export class MaruNoteWebApp {
       return;
     }
     this.tabs.splice(idx, 1);
+    this.wysiwyg.removeTabHistory(tabId);
     if (this.pdfDocCache?.tabId === tabId) {
       void this.pdfDocCache.proxy.destroy();
       this.pdfDocCache = null;
@@ -871,6 +931,7 @@ export class MaruNoteWebApp {
       void this.pdfDocCache.proxy.destroy();
       this.pdfDocCache = null;
     }
+    this.wysiwyg.clearAllHistory();
     this.tabs = [];
     this.activeTabId = null;
     this.schedulePersist();
@@ -880,6 +941,10 @@ export class MaruNoteWebApp {
   private applyFormat(action: string): void {
     const tab = this.getActiveTab();
     if (!tab || tab.kind !== 'markdown' || tab.mode === 'read') return;
+    if (tab.mode === 'wysiwyg') {
+      this.wysiwyg.applyFormat(action);
+      return;
+    }
     switch (action) {
       case 'undo':
         document.execCommand('undo');
@@ -1010,6 +1075,12 @@ export class MaruNoteWebApp {
   private findNext(dir: 1 | -1): void {
     const needle = this.findInputEl.value;
     if (!needle) return;
+    const activeTab = this.getActiveTab();
+    if (activeTab && activeTab.kind === 'markdown' && activeTab.mode === 'wysiwyg') {
+      activeTab.mode = 'raw';
+      this.renderModeSwitch();
+      this.renderMainWorkspace();
+    }
     const text = this.editorEl.value.toLowerCase();
     const low = needle.toLowerCase();
     const start =
@@ -1032,6 +1103,11 @@ export class MaruNoteWebApp {
   private replaceCurrent(): void {
     const needle = this.findInputEl.value;
     if (!needle) return;
+    const activeTab = this.getActiveTab();
+    if (activeTab && activeTab.kind === 'markdown' && activeTab.mode === 'wysiwyg') {
+      this.findNext(1);
+      return;
+    }
     const sel = this.editorEl.value.slice(this.editorEl.selectionStart, this.editorEl.selectionEnd);
     if (sel.toLowerCase() === needle.toLowerCase()) {
       this.editorEl.setRangeText(this.replaceInputEl.value, this.editorEl.selectionStart, this.editorEl.selectionEnd, 'end');
@@ -1050,6 +1126,10 @@ export class MaruNoteWebApp {
     if (next !== this.editorEl.value) {
       this.editorEl.value = next;
       this.editorEl.dispatchEvent(new Event('input', { bubbles: true }));
+      const activeTab = this.getActiveTab();
+      if (activeTab && activeTab.kind === 'markdown' && activeTab.mode === 'wysiwyg') {
+        this.wysiwyg.loadDocument(activeTab.tabId, next, true);
+      }
       this.toast('모두 바꾸었습니다.');
       this.updateFindCount();
     }
@@ -1115,15 +1195,16 @@ export class MaruNoteWebApp {
     const modes: Array<{ id: EditorMode; label: string }> =
       tab.kind === 'markdown'
         ? [
-            { id: 'edit', label: '편집' },
+            { id: 'wysiwyg', label: '편집' },
             { id: 'split', label: '분할' },
+            { id: 'raw', label: '원문' },
             { id: 'read', label: '읽기' },
           ]
         : [
-            { id: 'edit', label: '편집' },
+            { id: 'raw', label: '편집' },
             { id: 'read', label: '읽기' },
           ];
-    if (tab.kind !== 'markdown' && tab.mode === 'split') tab.mode = 'edit';
+    if (tab.kind !== 'markdown' && (tab.mode === 'split' || tab.mode === 'wysiwyg')) tab.mode = 'raw';
     this.modeSwitchEl.innerHTML = modes
       .map(
         (m) =>
@@ -1132,7 +1213,8 @@ export class MaruNoteWebApp {
       .join('');
     this.modeSwitchEl.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        tab.mode = btn.dataset.mode as EditorMode;
+        const nextMode = btn.dataset.mode as EditorMode;
+        tab.mode = nextMode;
         this.renderModeSwitch();
         this.renderMainWorkspace();
         this.schedulePersist();
@@ -1148,6 +1230,7 @@ export class MaruNoteWebApp {
     if (!tab) {
       this.editorStageEl.classList.remove('is-hidden', 'is-split');
       this.pdfStageEl.classList.add('is-hidden');
+      this.paneWysiwygEl.classList.add('is-hidden');
       this.paneEditorEl.classList.add('is-hidden');
       this.splitDividerEl.classList.add('is-hidden');
       this.panePreviewEl.classList.remove('is-hidden');
@@ -1178,14 +1261,18 @@ export class MaruNoteWebApp {
     this.editorStageEl.classList.remove('is-hidden');
     this.editorStageEl.classList.toggle('is-split', tab.mode === 'split');
 
-    this.paneEditorEl.classList.toggle('is-hidden', tab.mode === 'read');
+    const isWysiwyg = tab.kind === 'markdown' && tab.mode === 'wysiwyg';
+    this.paneWysiwygEl.classList.toggle('is-hidden', !isWysiwyg);
+    this.paneEditorEl.classList.toggle('is-hidden', isWysiwyg || tab.mode === 'read');
     this.splitDividerEl.classList.toggle('is-hidden', tab.mode !== 'split');
-    this.panePreviewEl.classList.toggle('is-hidden', tab.mode === 'edit');
+    this.panePreviewEl.classList.toggle('is-hidden', isWysiwyg || tab.mode === 'raw');
 
     if (this.editorEl.value !== tab.content) {
       this.editorEl.value = tab.content;
     }
-    if (tab.mode !== 'edit') {
+    if (isWysiwyg) {
+      this.wysiwyg.loadDocument(tab.tabId, tab.content);
+    } else if (tab.mode !== 'raw') {
       this.renderPreview();
     }
     this.updateCursorStatus();
@@ -1381,17 +1468,21 @@ export class MaruNoteWebApp {
       btn.addEventListener('click', () => {
         const id = btn.dataset.tocId ?? '';
         const line = Number(btn.dataset.tocLine ?? '0');
-        const target = this.previewContentEl.querySelector<HTMLElement>(`#${CSS.escape(id)}`);
-        if (target && tab.mode !== 'edit') {
-          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
-        if (tab.mode !== 'read') {
-          const lines = tab.content.split('\n');
-          const offset = lines.slice(0, line).join('\n').length + (line > 0 ? 1 : 0);
-          this.editorEl.focus();
-          this.editorEl.setSelectionRange(offset, offset);
-          const ratio = line / Math.max(1, lines.length);
-          this.editorEl.scrollTop = Math.max(0, ratio * this.editorEl.scrollHeight - 60);
+        if (tab.kind === 'markdown' && tab.mode === 'wysiwyg') {
+          this.wysiwyg.scrollToHeading(id);
+        } else {
+          const target = this.previewContentEl.querySelector<HTMLElement>(`#${CSS.escape(id)}`);
+          if (target && tab.mode !== 'raw') {
+            target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+          if (tab.mode !== 'read') {
+            const lines = tab.content.split('\n');
+            const offset = lines.slice(0, line).join('\n').length + (line > 0 ? 1 : 0);
+            this.editorEl.focus();
+            this.editorEl.setSelectionRange(offset, offset);
+            const ratio = line / Math.max(1, lines.length);
+            this.editorEl.scrollTop = Math.max(0, ratio * this.editorEl.scrollHeight - 60);
+          }
         }
         if (window.innerWidth < 960) {
           this.settings.sidebarOpen = false;

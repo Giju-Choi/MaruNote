@@ -134,3 +134,51 @@ describe('code syntax highlighter', () => {
     expect(getCodeLanguageLabel('test.cmd')).toBe('Windows Batch');
   });
 });
+
+describe('htmlToMarkdown WYSIWYG round-trip', () => {
+  it('converts headings, inline styles, highlight, code blocks, quote, tasks, lists, links, and table', async () => {
+    const { htmlToMarkdown } = await import('../src/core/htmlToMarkdown');
+    const { combineFrontmatterAndBody } = await import('../src/core/markdown');
+    const div = document.createElement('div');
+    div.innerHTML = [
+      '<h1>제목 1</h1>',
+      '<h2>제목 2</h2>',
+      '<p><strong>굵게</strong> <em>기울임</em> <del>취소</del> <u>밑줄</u> <mark class="maru-mark">형광펜</mark> <code>코드</code> <a href="https://example.com">링크</a></p>',
+      '<blockquote><p>인용구 문장</p></blockquote>',
+      '<pre><code class="language-python">print("hello")\n</code></pre>',
+      '<ul class="contains-task-list"><li class="task-list-item"><input type="checkbox" class="maru-task-check" /> 미완료</li><li class="task-list-item"><input type="checkbox" class="maru-task-check" checked /> 완료</li></ul>',
+      '<ul><li>항목 A<ul><li>하위 항목</li></ul></li></ul>',
+      '<ol><li>첫째</li><li>둘째</li></ol>',
+      '<table><thead><tr><th>항목</th><th>내용</th></tr></thead><tbody><tr><td>1</td><td>예시</td></tr></tbody></table>',
+      '<hr>',
+    ].join('');
+
+    const md = htmlToMarkdown(div);
+    expect(md).toContain('# 제목 1');
+    expect(md).toContain('## 제목 2');
+    expect(md).toContain('**굵게**');
+    expect(md).toContain('*기울임*');
+    expect(md).toContain('~~취소~~');
+    expect(md).toContain('<u>밑줄</u>');
+    expect(md).toContain('==형광펜==');
+    expect(md).toContain('`코드`');
+    expect(md).toContain('[링크](https://example.com)');
+    expect(md).toContain('> 인용구 문장');
+    expect(md).toContain('```python\nprint("hello")\n```');
+    expect(md).toContain('- [ ] 미완료');
+    expect(md).toContain('- [x] 완료');
+    expect(md).toContain('- 항목 A\n  - 하위 항목');
+    expect(md).toContain('1. 첫째\n2. 둘째');
+    expect(md).toContain('| 항목 | 내용 |\n| --- | --- |\n| 1 | 예시 |');
+    expect(md).toContain('---');
+
+    const withFm = combineFrontmatterAndBody('---\ntags: [마루]\n---\n\n# old', md);
+    expect(withFm.startsWith('---\ntags: [마루]\n---\n\n# 제목 1')).toBe(true);
+  });
+
+  it('omits code copy buttons when rendering for WYSIWYG mode', () => {
+    const html = renderMarkdownHtml('```js\nconsole.log(1)\n```', { forWysiwyg: true });
+    expect(html).not.toContain('code-copy-btn');
+    expect(html).toContain('<pre><code class="language-js">');
+  });
+});

@@ -1,12 +1,23 @@
 export type StorageProviderId = 'vault' | 'local' | 'gdrive' | 'onedrive' | 'dropbox';
 
-export type DocKind = 'markdown' | 'code' | 'pdf';
+export type DocKind = 'markdown' | 'code' | 'pdf' | 'compare';
 
-export type EditorMode = 'edit' | 'split' | 'read';
+export type EditorMode = 'wysiwyg' | 'split' | 'raw' | 'read';
 
 export type ThemeName = 'light' | 'sepia' | 'dark';
 
 export type SidebarTab = 'toc' | 'files' | 'tags';
+
+export interface CompareTabData {
+  mode: 'files' | 'original-vs-draft';
+  leftTitle: string;
+  rightTitle: string;
+  leftText: string;
+  rightText: string;
+  sourceTabId?: string;
+  leftSourceTabId?: string;
+  rightSourceTabId?: string;
+}
 
 export interface FileEntry {
   id: string;
@@ -41,6 +52,7 @@ export interface DocumentTabState {
   content: string;
   savedContent: string;
   pdfBytes?: Uint8Array;
+  compareData?: CompareTabData;
   dirty: boolean;
   mode: EditorMode;
   tags: string[];

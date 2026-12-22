@@ -668,6 +668,7 @@ textarea:focus-visible {
   position: relative;
 }
 
+.pane-wysiwyg,
 .pane-editor,
 .pane-preview {
   flex: 1;
@@ -677,11 +678,43 @@ textarea:focus-visible {
   flex-direction: column;
 }
 
+.pane-wysiwyg.is-hidden,
 .pane-editor.is-hidden,
 .pane-preview.is-hidden,
 .split-divider.is-hidden,
 .pdf-stage.is-hidden {
   display: none;
+}
+
+.wysiwyg-surface {
+  min-height: 62vh;
+  outline: none;
+  cursor: text;
+}
+
+.wysiwyg-surface:empty::before {
+  content: attr(data-placeholder);
+  color: var(--muted);
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+.wysiwyg-surface pre {
+  margin: 1em 0;
+  padding: 15px 16px;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.87em;
+  line-height: 1.62;
+}
+
+.wysiwyg-surface pre code {
+  background: transparent;
+  color: var(--text);
+  padding: 0;
 }
 
 .split-divider {
