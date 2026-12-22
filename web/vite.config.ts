@@ -22,6 +22,9 @@ export default defineConfig({
           if (id.includes('pdfjs-dist')) {
             return 'pdfjs';
           }
+          if (id.includes('pdf-lib')) {
+            return 'pdflib';
+          }
           if (id.includes('marked') || id.includes('dompurify')) {
             return 'markdown-vendor';
           }

@@ -1,4 +1,3 @@
-import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { getCodeLanguageLabel, highlightCodeHtml } from '../core/codeHighlighter';
 import { exportDocument } from '../core/exporter';
 import { getFileBadge } from '../core/fileTypes';
@@ -13,7 +12,7 @@ import {
   setFrontmatterTags,
   toggleTaskAtIndex,
 } from '../core/markdown';
-import { extractPdfToMarkdown, openPdfDocument, renderPdfPageToCanvas } from '../core/pdfViewer';
+import { extractPdfToMarkdown } from '../core/pdfViewer';
 import type {
   AppSettings,
   BreadcrumbItem,
@@ -48,6 +47,7 @@ import {
   prefixSelectedLines,
   wrapSelection,
 } from './editorHelpers';
+import { PdfEditorStage } from './pdfEditorStage';
 import { WysiwygController } from './wysiwygController';
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -102,10 +102,6 @@ export class MaruNoteWebApp {
   private tagQuery = '';
   private vaultDocsCache: Array<{ entry: FileEntry; content: string }> = [];
 
-  // PDF runtime cache
-  private pdfDocCache: { tabId: string; proxy: PDFDocumentProxy } | null = null;
-  private pdfRenderToken = 0;
-
   // Scroll sync guard & persistence timer
   private syncingScroll = false;
   private previewTimer: number | null = null;
@@ -135,9 +131,7 @@ export class MaruNoteWebApp {
   private previewScrollEl!: HTMLElement;
   private previewContentEl!: HTMLElement;
   private pdfStageEl!: HTMLElement;
-  private pdfCanvasEl!: HTMLCanvasElement;
-  private pdfPageLabelEl!: HTMLElement;
-  private pdfZoomLabelEl!: HTMLElement;
+  private pdfEditorStage!: PdfEditorStage;
   private compareStageEl!: HTMLElement;
   private compareView!: CompareView;
   private tabsScrollEl!: HTMLElement;
@@ -326,22 +320,7 @@ export class MaruNoteWebApp {
               </section>
             </div>
 
-            <section class="pdf-stage is-hidden" id="pdf-stage" aria-label="PDF 뷰어">
-              <div class="pdf-toolbar">
-                <button type="button" class="small-btn" id="btn-pdf-prev">이전</button>
-                <span class="find-meta" id="pdf-page-label">1 / 1</span>
-                <button type="button" class="small-btn" id="btn-pdf-next">다음</button>
-                <span class="fmt-sep"></span>
-                <button type="button" class="small-btn" id="btn-pdf-zoom-out">-</button>
-                <span class="find-meta" id="pdf-zoom-label">120%</span>
-                <button type="button" class="small-btn" id="btn-pdf-zoom-in">+</button>
-                <span class="fmt-sep"></span>
-                <button type="button" class="small-btn accent" id="btn-pdf-to-md">MD로 변환</button>
-              </div>
-              <div class="pdf-canvas-scroll">
-                <canvas class="pdf-canvas" id="pdf-canvas"></canvas>
-              </div>
-            </section>
+            <section class="pdf-stage is-hidden" id="pdf-stage" aria-label="PDF 편집기"></section>
 
             <section class="compare-stage is-hidden" id="compare-stage" aria-label="문서 비교"></section>
           </main>
@@ -413,10 +392,18 @@ export class MaruNoteWebApp {
     this.editorEl = this.q('#editor-textarea');
     this.previewScrollEl = this.q('#preview-scroll');
     this.previewContentEl = this.q('#preview-content');
+    this.appModalEl = this.q('#app-modal');
     this.pdfStageEl = this.q('#pdf-stage');
-    this.pdfCanvasEl = this.q('#pdf-canvas');
-    this.pdfPageLabelEl = this.q('#pdf-page-label');
-    this.pdfZoomLabelEl = this.q('#pdf-zoom-label');
+    this.pdfEditorStage = new PdfEditorStage(this.pdfStageEl, {
+      modalEl: this.appModalEl,
+      onSaveBytes: async (tab, bytes) => {
+        const provider = this.providers[tab.provider];
+        await provider.saveFile(tab.fileId, bytes, 'application/pdf');
+      },
+      onConvertToMarkdown: async () => this.convertActivePdfToMarkdown(),
+      onDirtyChange: () => this.renderTabs(),
+      onToast: (msg, isErr) => this.toast(msg, isErr),
+    });
     this.compareStageEl = this.q('#compare-stage');
     this.compareView = new CompareView(this.compareStageEl, {
       onSwap: (data) => {
@@ -498,7 +485,6 @@ export class MaruNoteWebApp {
     this.cloudDotEl = this.q('#cloud-dot');
     this.exportMenuEl = this.q('#export-menu');
     this.cloudModalEl = this.q('#cloud-modal');
-    this.appModalEl = this.q('#app-modal');
     this.toastContainerEl = this.q('#toast-container');
   }
 
@@ -665,13 +651,6 @@ export class MaruNoteWebApp {
     this.q('#btn-replace-one').addEventListener('click', () => this.replaceCurrent());
     this.q('#btn-replace-all').addEventListener('click', () => this.replaceAll());
 
-    // PDF toolbar
-    this.q('#btn-pdf-prev').addEventListener('click', () => this.changePdfPage(-1));
-    this.q('#btn-pdf-next').addEventListener('click', () => this.changePdfPage(1));
-    this.q('#btn-pdf-zoom-out').addEventListener('click', () => this.changePdfZoom(-0.2));
-    this.q('#btn-pdf-zoom-in').addEventListener('click', () => this.changePdfZoom(0.2));
-    this.q('#btn-pdf-to-md').addEventListener('click', () => void this.convertActivePdfToMarkdown());
-
     // Status bar zoom & sync
     this.q('#btn-zoom-out').addEventListener('click', () => this.setZoom(this.settings.zoom - 0.1));
     this.q('#btn-zoom-in').addEventListener('click', () => this.setZoom(this.settings.zoom + 0.1));
@@ -721,6 +700,15 @@ export class MaruNoteWebApp {
       this.toggleFocusMode();
       return;
     }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && this.getActiveTab()?.kind === 'pdf') {
+      const target = e.target as HTMLElement | null;
+      if (!target || !['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) {
+        if (this.pdfEditorStage.deleteSelected()) {
+          e.preventDefault();
+          return;
+        }
+      }
+    }
     if (!mod) return;
 
     if (key === 's') {
@@ -747,6 +735,13 @@ export class MaruNoteWebApp {
     } else if (e.key === '\\' && this.getActiveTab()?.kind === 'markdown') {
       e.preventDefault();
       this.applyFormat('clear');
+    } else if (!e.defaultPrevented && key === 'z' && this.getActiveTab()?.kind === 'pdf') {
+      e.preventDefault();
+      if (e.shiftKey) this.pdfEditorStage.redo();
+      else this.pdfEditorStage.undo();
+    } else if (!e.defaultPrevented && key === 'y' && this.getActiveTab()?.kind === 'pdf') {
+      e.preventDefault();
+      this.pdfEditorStage.redo();
     } else if (!e.defaultPrevented && key === 'z' && this.getActiveTab()?.kind === 'markdown' && this.getActiveTab()?.mode === 'wysiwyg') {
       e.preventDefault();
       if (e.shiftKey) this.wysiwyg.redo();
@@ -963,7 +958,9 @@ export class MaruNoteWebApp {
     const tab = this.tabs.find((t) => t.tabId === tabId);
     if (!tab || tab.kind === 'compare') return;
     if (tab.kind === 'pdf') {
-      if (tab.pdfBytes) {
+      if (this.activeTabId === tab.tabId) {
+        await this.pdfEditorStage.saveCurrent();
+      } else if (tab.pdfBytes) {
         const provider = this.providers[tab.provider];
         await provider.saveFile(tab.fileId, tab.pdfBytes, 'application/pdf');
         this.toast('PDF 파일을 저장했습니다.');
@@ -1008,10 +1005,7 @@ export class MaruNoteWebApp {
     }
     this.tabs.splice(idx, 1);
     this.wysiwyg.removeTabHistory(tabId);
-    if (this.pdfDocCache?.tabId === tabId) {
-      void this.pdfDocCache.proxy.destroy();
-      this.pdfDocCache = null;
-    }
+    this.pdfEditorStage.disposeTab(tabId);
     if (this.activeTabId === tabId) {
       this.activeTabId = this.tabs[Math.min(idx, this.tabs.length - 1)]?.tabId ?? null;
     }
@@ -1024,10 +1018,7 @@ export class MaruNoteWebApp {
     if (hasDirty && !window.confirm('저장하지 않은 문서가 있습니다. 모든 탭을 닫을까요?')) {
       return;
     }
-    if (this.pdfDocCache) {
-      void this.pdfDocCache.proxy.destroy();
-      this.pdfDocCache = null;
-    }
+    this.pdfEditorStage.disposeAll();
     this.wysiwyg.clearAllHistory();
     this.tabs = [];
     this.activeTabId = null;
@@ -1294,7 +1285,7 @@ export class MaruNoteWebApp {
       return;
     }
     if (tab.kind === 'pdf') {
-      this.modeSwitchEl.innerHTML = `<span style="padding:0 10px;font-size:12px;color:var(--muted);font-weight:600;">PDF 뷰어</span>`;
+      this.modeSwitchEl.innerHTML = `<span style="padding:0 10px;font-size:12px;color:var(--accent);font-weight:700;">PDF 편집기</span>`;
       return;
     }
     const modes: Array<{ id: EditorMode; label: string }> =
@@ -1369,7 +1360,7 @@ export class MaruNoteWebApp {
       this.editorStageEl.classList.add('is-hidden');
       this.compareStageEl.classList.add('is-hidden');
       this.pdfStageEl.classList.remove('is-hidden');
-      void this.renderPdfStage(tab);
+      void this.pdfEditorStage.render(tab);
       return;
     }
 
@@ -1405,45 +1396,6 @@ export class MaruNoteWebApp {
       const lang = getCodeLanguageLabel(tab.name);
       this.previewContentEl.innerHTML = `<span class="code-lang-banner">${escapeHtml(lang)}</span><pre class="code-read-view">${highlightCodeHtml(tab.content, tab.name)}</pre>`;
     }
-  }
-
-  private async renderPdfStage(tab: DocumentTabState): Promise<void> {
-    if (!tab.pdfBytes) return;
-    const token = ++this.pdfRenderToken;
-    try {
-      if (!this.pdfDocCache || this.pdfDocCache.tabId !== tab.tabId) {
-        if (this.pdfDocCache) await this.pdfDocCache.proxy.destroy();
-        const proxy = await openPdfDocument(tab.pdfBytes);
-        if (token !== this.pdfRenderToken) {
-          await proxy.destroy();
-          return;
-        }
-        this.pdfDocCache = { tabId: tab.tabId, proxy };
-      }
-      const proxy = this.pdfDocCache.proxy;
-      tab.pdfPage = Math.max(1, Math.min(tab.pdfPage, proxy.numPages));
-      this.pdfPageLabelEl.textContent = `${tab.pdfPage} / ${proxy.numPages}`;
-      this.pdfZoomLabelEl.textContent = `${Math.round(tab.pdfZoom * 100)}%`;
-      await renderPdfPageToCanvas(proxy, tab.pdfPage, this.pdfCanvasEl, tab.pdfZoom);
-    } catch (err) {
-      this.toast(err instanceof Error ? err.message : 'PDF를 렌더링하지 못했습니다.', true);
-    }
-  }
-
-  private changePdfPage(delta: number): void {
-    const tab = this.getActiveTab();
-    if (!tab || tab.kind !== 'pdf' || !this.pdfDocCache) return;
-    const next = Math.max(1, Math.min(tab.pdfPage + delta, this.pdfDocCache.proxy.numPages));
-    if (next === tab.pdfPage) return;
-    tab.pdfPage = next;
-    void this.renderPdfStage(tab);
-  }
-
-  private changePdfZoom(delta: number): void {
-    const tab = this.getActiveTab();
-    if (!tab || tab.kind !== 'pdf') return;
-    tab.pdfZoom = Math.max(0.6, Math.min(2.6, Math.round((tab.pdfZoom + delta) * 10) / 10));
-    void this.renderPdfStage(tab);
   }
 
   private async convertActivePdfToMarkdown(): Promise<void> {

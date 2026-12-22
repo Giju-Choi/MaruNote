@@ -64,6 +64,14 @@ const ICON_PATHS: Record<string, string> = {
   onedrive: '<path d="M17.5 19H7a4.5 4.5 0 0 1-.8-8.93A5.5 5.5 0 0 1 16.9 9a4 4 0 0 1 .6 10z"/>',
   dropbox: '<polygon points="12 2 6 6 12 10 6 14 12 18 18 14 12 10 18 6"/>',
   compare: '<rect x="3" y="4" width="7" height="16" rx="1.5"/><rect x="14" y="4" width="7" height="16" rx="1.5"/><line x1="5.5" y1="9" x2="7.5" y2="9"/><line x1="16.5" y1="9" x2="18.5" y2="9"/><line x1="5.5" y1="13" x2="7.5" y2="13"/><line x1="16.5" y1="13" x2="18.5" y2="13"/>',
+  cursor: '<path d="M5 3l14 9-6 1.5L9.5 20z"/>',
+  textBox: '<rect x="3" y="4" width="18" height="16" rx="2" stroke-dasharray="3 2"/><path d="M8 9h8M12 9v7"/>',
+  replaceText: '<path d="M4 7h10M9 7v10"/><path d="M16 14l4 4m0-4l-4 4"/>',
+  pen: '<path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/>',
+  stamp: '<path d="M5 20h14"/><path d="M7 16h10l-1-4H8l-1 4z"/><path d="M10 12V7a2 2 0 1 1 4 0v5"/>',
+  eraser: '<path d="m7 21-4.3-4.3a2 2 0 0 1 0-2.8L13.6 3a2 2 0 0 1 2.8 0l4.3 4.3a2 2 0 0 1 0 2.8L11.4 20"/><path d="M22 21H7"/>',
+  rotateLeft: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/>',
+  rotateRight: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><polyline points="21 3 21 8 16 8"/>',
 };
 
 export function iconSvg(name: keyof typeof ICON_PATHS, size = 18): string {

@@ -1,3 +1,5 @@
+import type { PdfAnnotation } from './pdfEditor';
+
 export type StorageProviderId = 'vault' | 'local' | 'gdrive' | 'onedrive' | 'dropbox';
 
 export type DocKind = 'markdown' | 'code' | 'pdf' | 'compare';
@@ -52,6 +54,7 @@ export interface DocumentTabState {
   content: string;
   savedContent: string;
   pdfBytes?: Uint8Array;
+  pdfAnnotations?: PdfAnnotation[];
   compareData?: CompareTabData;
   dirty: boolean;
   mode: EditorMode;
