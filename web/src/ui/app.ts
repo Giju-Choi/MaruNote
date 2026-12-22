@@ -13,6 +13,7 @@ import {
   toggleTaskAtIndex,
 } from '../core/markdown';
 import { extractPdfToMarkdown } from '../core/pdfViewer';
+import { buildTagHashReport, formatTagReportMarkdown } from '../core/tagReport';
 import type {
   AppSettings,
   BreadcrumbItem,
@@ -27,6 +28,16 @@ import type {
   ThemeName,
 } from '../core/types';
 import { DropboxProvider } from '../storage/dropboxProvider';
+import {
+  EXPLORER_COLOR_PALETTE,
+  isFavorite,
+  loadExplorerMeta,
+  makeItemKey,
+  setItemColor,
+  setItemRemark,
+  toggleFavorite,
+  type ExplorerMetaStore,
+} from '../storage/explorerMeta';
 import { GoogleDriveProvider } from '../storage/gdriveProvider';
 import { LocalProvider, isAppleDevice } from '../storage/localProvider';
 import {
@@ -101,6 +112,7 @@ export class MaruNoteWebApp {
   // Tag search state
   private tagQuery = '';
   private vaultDocsCache: Array<{ entry: FileEntry; content: string }> = [];
+  private explorerMeta: ExplorerMetaStore = loadExplorerMeta();
 
   // Scroll sync guard & persistence timer
   private syncingScroll = false;
@@ -375,6 +387,7 @@ export class MaruNoteWebApp {
         if (!tab || tab.kind !== 'markdown') return;
         tab.content = nextMarkdown;
         tab.dirty = tab.content !== tab.savedContent;
+        if (tab.isPreview && tab.dirty) tab.isPreview = false;
         tab.tags = extractAllTags(tab.content);
         if (this.editorEl.value !== nextMarkdown) {
           this.editorEl.value = nextMarkdown;
@@ -567,6 +580,7 @@ export class MaruNoteWebApp {
       if (!tab || tab.kind === 'pdf') return;
       tab.content = this.editorEl.value;
       tab.dirty = tab.content !== tab.savedContent;
+      if (tab.isPreview && tab.dirty) tab.isPreview = false;
       tab.tags = tab.kind === 'markdown' ? extractAllTags(tab.content) : [];
       this.updateCursorStatus();
       this.updateStatsStatus();
@@ -626,6 +640,7 @@ export class MaruNoteWebApp {
         if (idx < 0) return;
         tab.content = toggleTaskAtIndex(tab.content, idx);
         tab.dirty = tab.content !== tab.savedContent;
+        if (tab.isPreview) tab.isPreview = false;
         this.editorEl.value = tab.content;
         this.renderPreview();
         this.renderTabs();
@@ -850,9 +865,15 @@ export class MaruNoteWebApp {
     parentId: string,
     file: FileContent,
     displayPath?: string,
+    options?: { preview?: boolean },
   ): void {
+    const wantsPreview = Boolean(options?.preview);
     const existing = this.tabs.find((t) => t.provider === provider && t.fileId === file.id);
     if (existing) {
+      if (!wantsPreview && existing.isPreview) {
+        existing.isPreview = false;
+        this.schedulePersist();
+      }
       this.activeTabId = existing.tabId;
       this.renderAll();
       return;
@@ -860,13 +881,43 @@ export class MaruNoteWebApp {
 
     const text = file.text ?? '';
     const defaultMode: EditorMode = file.kind === 'markdown' ? 'wysiwyg' : 'raw';
+    const resolvedPath = displayPath ?? `${SOURCE_BADGES[provider].label}/${file.name}`;
+
+    if (wantsPreview) {
+      const prevTab = this.tabs.find((t) => t.isPreview);
+      if (prevTab) {
+        this.wysiwyg.removeTabHistory(prevTab.tabId);
+        prevTab.provider = provider;
+        prevTab.fileId = file.id;
+        prevTab.parentId = parentId;
+        prevTab.name = file.name;
+        prevTab.displayPath = resolvedPath;
+        prevTab.kind = file.kind;
+        prevTab.content = text;
+        prevTab.savedContent = text;
+        prevTab.pdfBytes = file.bytes;
+        prevTab.dirty = false;
+        prevTab.mode = defaultMode;
+        prevTab.tags = file.kind === 'markdown' ? extractAllTags(text) : [];
+        prevTab.scrollRatio = 0;
+        prevTab.pdfPage = 1;
+        prevTab.pdfZoom = 1.2;
+        prevTab.isEphemeral = false;
+        prevTab.isPreview = true;
+        this.activeTabId = prevTab.tabId;
+        this.schedulePersist();
+        this.renderAll();
+        return;
+      }
+    }
+
     const tab: DocumentTabState = {
       tabId: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       provider,
       fileId: file.id,
       parentId,
       name: file.name,
-      displayPath: displayPath ?? `${SOURCE_BADGES[provider].label}/${file.name}`,
+      displayPath: resolvedPath,
       kind: file.kind,
       content: text,
       savedContent: text,
@@ -877,6 +928,7 @@ export class MaruNoteWebApp {
       scrollRatio: 0,
       pdfPage: 1,
       pdfZoom: 1.2,
+      isPreview: wantsPreview,
     };
     this.tabs.push(tab);
     this.activeTabId = tab.tabId;
@@ -1250,6 +1302,7 @@ export class MaruNoteWebApp {
             dirty: t.dirty,
             mode: t.mode,
             isEphemeral: t.isEphemeral,
+            isPreview: t.isPreview,
           })),
         activeTabId: this.activeTabId,
         settings: this.settings,
@@ -1436,13 +1489,30 @@ export class MaruNoteWebApp {
         }</span>`;
       })
       .join('');
-    const compareDraftBtn = tab.dirty
-      ? `<button type="button" class="small-btn" id="btn-tagbar-compare-draft" style="margin-left:auto;height:22px;padding:0 8px;font-size:11px;">원문 비교</button>`
+    const pinBtn = tab.isPreview
+      ? `<button type="button" class="small-btn accent" id="btn-pin-preview-tab" style="height:22px;padding:0 8px;font-size:11px;display:inline-flex;align-items:center;gap:3px;">${iconSvg('pin', 12)} 탭에 고정</button>`
       : '';
-    this.docTagBarEl.innerHTML = `${iconSvg('tag', 13)}${chips}<input type="text" class="doc-tag-input" id="doc-tag-input" placeholder="+ 태그 입력" />${compareDraftBtn}`;
+    const compareDraftBtn = tab.dirty
+      ? `<button type="button" class="small-btn" id="btn-tagbar-compare-draft" style="height:22px;padding:0 8px;font-size:11px;">원문 비교</button>`
+      : '';
+    const reportBtn = `<button type="button" class="small-btn" id="btn-tagbar-hash-report" style="height:22px;padding:0 7px;font-size:11px;display:inline-flex;align-items:center;gap:3px;" title="문서별 태그 · 해시 요약">${iconSvg('hash', 12)} 요약</button>`;
+    const rightGroup = `<div style="margin-left:auto;display:inline-flex;align-items:center;gap:5px;">${pinBtn}${compareDraftBtn}${reportBtn}</div>`;
+    this.docTagBarEl.innerHTML = `${iconSvg('tag', 13)}${chips}<input type="text" class="doc-tag-input" id="doc-tag-input" placeholder="+ 태그 입력" />${rightGroup}`;
+
+    this.docTagBarEl.querySelector('#btn-pin-preview-tab')?.addEventListener('click', () => {
+      tab.isPreview = false;
+      this.renderDocTagBar();
+      this.renderTabs();
+      this.schedulePersist();
+      this.toast('탭에 고정했습니다.');
+    });
 
     this.docTagBarEl.querySelector('#btn-tagbar-compare-draft')?.addEventListener('click', () => {
       this.openDraftCompareForActiveTab();
+    });
+
+    this.docTagBarEl.querySelector('#btn-tagbar-hash-report')?.addEventListener('click', () => {
+      void this.openTagHashReportModal();
     });
 
     this.docTagBarEl.querySelectorAll<HTMLButtonElement>('[data-rm-tag]').forEach((btn) => {
@@ -1451,6 +1521,7 @@ export class MaruNoteWebApp {
         const next = parseFrontmatter(tab.content).tags.filter((t) => t !== rm);
         tab.content = setFrontmatterTags(tab.content, next);
         tab.dirty = tab.content !== tab.savedContent;
+        if (tab.isPreview) tab.isPreview = false;
         tab.tags = extractAllTags(tab.content);
         this.editorEl.value = tab.content;
         this.renderDocTagBar();
@@ -1468,6 +1539,7 @@ export class MaruNoteWebApp {
       const next = Array.from(new Set([...parseFrontmatter(tab.content).tags, normalized]));
       tab.content = setFrontmatterTags(tab.content, next);
       tab.dirty = tab.content !== tab.savedContent;
+      if (tab.isPreview) tab.isPreview = false;
       tab.tags = extractAllTags(tab.content);
       this.editorEl.value = tab.content;
       this.renderDocTagBar();
@@ -1483,10 +1555,15 @@ export class MaruNoteWebApp {
         const src = isCompare ? '비교' : SOURCE_BADGES[t.provider].short;
         const srcTitle = isCompare ? '문서 비교' : SOURCE_BADGES[t.provider].label;
         const active = t.tabId === this.activeTabId ? 'is-active' : '';
+        const previewCls = t.isPreview ? 'is-preview' : '';
+        const label = t.isPreview ? `[미리보기] ${t.name}` : t.name;
+        const titleAttr = t.isPreview
+          ? `${t.displayPath} — 더블클릭하거나 '탭에 고정'·편집 시 고정됩니다`
+          : t.displayPath;
         return `
-          <div class="tab-item ${active} ${isCompare ? 'is-compare' : ''}" data-tab-id="${t.tabId}" role="tab" aria-selected="${Boolean(active)}">
+          <div class="tab-item ${active} ${isCompare ? 'is-compare' : ''} ${previewCls}" data-tab-id="${t.tabId}" role="tab" aria-selected="${Boolean(active)}">
             <span class="tab-src ${isCompare ? 'is-compare' : ''}" title="${srcTitle}">${src}</span>
-            <span class="tab-title" title="${escapeHtml(t.displayPath)}">${escapeHtml(t.name)}</span>
+            <span class="tab-title" title="${escapeHtml(titleAttr)}">${escapeHtml(label)}</span>
             ${t.dirty ? '<span class="tab-dirty" title="저장되지 않은 변경"></span>' : ''}
             <button type="button" class="tab-close" data-close-tab="${t.tabId}" title="탭 닫기" aria-label="${escapeHtml(t.name)} 닫기">×</button>
           </div>
@@ -1500,6 +1577,17 @@ export class MaruNoteWebApp {
         if ((e.target as HTMLElement).closest('[data-close-tab]')) return;
         this.activeTabId = el.dataset.tabId ?? null;
         this.renderAll();
+      });
+      el.addEventListener('dblclick', (e) => {
+        if ((e.target as HTMLElement).closest('[data-close-tab]')) return;
+        const tab = this.tabs.find((t) => t.tabId === el.dataset.tabId);
+        if (tab && tab.isPreview) {
+          tab.isPreview = false;
+          this.renderDocTagBar();
+          this.renderTabs();
+          this.schedulePersist();
+          this.toast('탭에 고정했습니다.');
+        }
       });
     });
     this.tabsScrollEl.querySelectorAll<HTMLButtonElement>('[data-close-tab]').forEach((btn) => {
@@ -1595,6 +1683,26 @@ export class MaruNoteWebApp {
       )
       .join('');
 
+    const favSectionHtml =
+      this.explorerMeta.favorites.length > 0
+        ? `<div class="fav-section">
+            <div class="fav-title">${iconSvg('starFilled', 12)} 즐겨찾기</div>
+            <div class="fav-list">
+              ${this.explorerMeta.favorites
+                .map(
+                  (f) => `<div class="fav-chip">
+                    <button type="button" style="display:flex;align-items:center;gap:5px;flex:1;min-width:0;text-align:left;" data-fav-open-key="${escapeHtml(f.key)}">
+                      ${iconSvg(f.isFolder ? 'folder' : 'file', 13)}
+                      <span class="fav-chip-name" title="${escapeHtml(f.path ?? f.name)}">${escapeHtml(f.name)}</span>
+                    </button>
+                    <button type="button" class="entry-act-btn" style="width:20px;height:20px;" data-fav-rm-key="${escapeHtml(f.key)}" title="즐겨찾기 해제">×</button>
+                  </div>`,
+                )
+                .join('')}
+            </div>
+          </div>`
+        : '';
+
     let bodyHtml = '';
     if (!connected) {
       bodyHtml = `
@@ -1631,18 +1739,38 @@ export class MaruNoteWebApp {
         bodyHtml = `${localBtns}<div class="file-list">${this.explorerEntries
           .map((e) => {
             const isAct = activeTab && activeTab.provider === e.provider && activeTab.fileId === e.id;
+            const key = makeItemKey(e.provider, e.id);
+            const color = this.explorerMeta.colors[key];
+            const remark = this.explorerMeta.remarks[key];
+            const fav = isFavorite(this.explorerMeta, e.provider, e.id);
+            const colorDot = color ? `<span class="entry-color-dot" style="background:${escapeHtml(color)};"></span>` : '';
+            const remarkTag = remark ? `<span class="entry-remark" title="${escapeHtml(remark)}">${escapeHtml(remark)}</span>` : '';
+            const actBtns = `
+              <button type="button" class="entry-act-btn ${fav ? 'is-fav' : ''}" data-fav-id="${escapeHtml(e.id)}" title="${fav ? '즐겨찾기 해제' : '즐겨찾기 추가'}" aria-label="즐겨찾기">${iconSvg(fav ? 'starFilled' : 'star', 13)}</button>
+              <button type="button" class="entry-act-btn" data-meta-id="${escapeHtml(e.id)}" title="색상 · 메모 설정" aria-label="색상 및 메모">${iconSvg('palette', 13)}</button>
+            `;
             if (e.isFolder) {
-              return `<button type="button" class="file-row" data-entry-id="${escapeHtml(e.id)}" data-entry-folder="1">
-                ${iconSvg('folder', 16)}
-                <span class="file-name">${escapeHtml(e.name)}</span>
-                ${iconSvg('chevronRight', 14)}
-              </button>`;
+              return `<div class="file-row-wrap" style="${color ? `border-left:3px solid ${escapeHtml(color)};` : ''}">
+                <button type="button" class="file-row" data-entry-id="${escapeHtml(e.id)}" data-entry-folder="1">
+                  ${colorDot}
+                  ${iconSvg('folder', 16)}
+                  <span class="file-name">${escapeHtml(e.name)}</span>
+                  ${remarkTag}
+                  ${iconSvg('chevronRight', 14)}
+                </button>
+                ${actBtns}
+              </div>`;
             }
             const badge = getFileBadge(e.name);
-            return `<button type="button" class="file-row ${isAct ? 'is-active' : ''}" data-entry-id="${escapeHtml(e.id)}" data-entry-folder="0">
-              <span class="file-badge" style="background:${badge.color};">${badge.label}</span>
-              <span class="file-name" title="${escapeHtml(e.name)}">${escapeHtml(e.name)}</span>
-            </button>`;
+            return `<div class="file-row-wrap" style="${color ? `border-left:3px solid ${escapeHtml(color)};` : ''}">
+              <button type="button" class="file-row ${isAct ? 'is-active' : ''}" data-entry-id="${escapeHtml(e.id)}" data-entry-folder="0">
+                ${colorDot}
+                <span class="file-badge" style="background:${badge.color};">${badge.label}</span>
+                <span class="file-name" title="${escapeHtml(e.name)}">${escapeHtml(e.name)}</span>
+                ${remarkTag}
+              </button>
+              ${actBtns}
+            </div>`;
           })
           .join('')}</div>`;
       }
@@ -1657,6 +1785,7 @@ export class MaruNoteWebApp {
           <button type="button" class="icon-btn" style="min-width:28px;height:28px;padding:0;" id="btn-exp-refresh" title="새로고침">${iconSvg('refresh', 14)}</button>
         </div>
       </div>
+      ${favSectionHtml}
       ${bodyHtml}
     `;
 
@@ -1673,6 +1802,75 @@ export class MaruNoteWebApp {
         const idx = Number(btn.dataset.crumbIdx ?? '0');
         this.breadcrumbs[activeId] = this.breadcrumbs[activeId].slice(0, idx + 1);
         void this.refreshExplorer();
+      });
+    });
+
+    this.sidebarBodyEl.querySelectorAll<HTMLButtonElement>('[data-fav-open-key]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const fav = this.explorerMeta.favorites.find((f) => f.key === btn.dataset.favOpenKey);
+        if (!fav) return;
+        const favProvider = this.providers[fav.provider];
+        if (!favProvider.isConnected()) {
+          this.toast(`${favProvider.label} 연결이 필요합니다.`, true);
+          return;
+        }
+        if (fav.isFolder) {
+          this.settings.activeProvider = fav.provider;
+          this.breadcrumbs[fav.provider] = [
+            { id: favProvider.rootId, name: favProvider.shortLabel },
+            { id: fav.id, name: fav.name },
+          ];
+          await this.refreshExplorer();
+          return;
+        }
+        try {
+          const content = await favProvider.readFile(fav.id);
+          this.openFileContentAsTab(fav.provider, fav.parentId, content, fav.path);
+          if (window.innerWidth < 960) {
+            this.settings.sidebarOpen = false;
+            this.applySidebarVisibility();
+          }
+        } catch (err) {
+          this.toast(err instanceof Error ? err.message : '즐겨찾기 파일 열기 실패', true);
+        }
+      });
+    });
+
+    this.sidebarBodyEl.querySelectorAll<HTMLButtonElement>('[data-fav-rm-key]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const fav = this.explorerMeta.favorites.find((f) => f.key === btn.dataset.favRmKey);
+        if (!fav) return;
+        this.explorerMeta = toggleFavorite(this.explorerMeta, fav).store;
+        this.renderFilesSidebar();
+      });
+    });
+
+    this.sidebarBodyEl.querySelectorAll<HTMLButtonElement>('[data-fav-id]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const entry = this.explorerEntries.find((item) => item.id === btn.dataset.favId);
+        if (!entry) return;
+        const res = toggleFavorite(this.explorerMeta, {
+          provider: entry.provider,
+          id: entry.id,
+          name: entry.name,
+          isFolder: entry.isFolder,
+          parentId: entry.parentId,
+          path: entry.path,
+        });
+        this.explorerMeta = res.store;
+        this.renderFilesSidebar();
+        this.toast(res.added ? '즐겨찾기에 추가했습니다.' : '즐겨찾기에서 해제했습니다.');
+      });
+    });
+
+    this.sidebarBodyEl.querySelectorAll<HTMLButtonElement>('[data-meta-id]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const entry = this.explorerEntries.find((item) => item.id === btn.dataset.metaId);
+        if (!entry) return;
+        this.openEntryMetaModal(entry);
       });
     });
 
@@ -1766,18 +1964,29 @@ export class MaruNoteWebApp {
         : filteredDocs
             .map(
               (d) =>
-                `<button type="button" class="tag-doc-item" data-tag-open-provider="${d.provider}" data-tag-open-id="${escapeHtml(d.fileId)}" data-tag-open-name="${escapeHtml(d.name)}">
-                  <span class="tag-doc-title">${escapeHtml(d.name)}</span>
-                  <span class="tag-doc-meta">${SOURCE_BADGES[d.provider].label} · ${d.tags.map((t) => `#${escapeHtml(t)}`).join(' ') || '태그 없음'}</span>
-                </button>`,
+                `<div class="tag-doc-row">
+                  <button type="button" class="tag-doc-item" data-tag-open-provider="${d.provider}" data-tag-open-id="${escapeHtml(d.fileId)}" data-tag-open-name="${escapeHtml(d.name)}" title="클릭: 미리보기 / 더블클릭 또는 '열기': 탭 고정">
+                    <span class="tag-doc-title">${escapeHtml(d.name)}</span>
+                    <span class="tag-doc-meta">${SOURCE_BADGES[d.provider].label} · ${d.tags.map((t) => `#${escapeHtml(t)}`).join(' ') || '태그 없음'}</span>
+                  </button>
+                  <button type="button" class="small-btn" style="height:24px;padding:0 7px;font-size:11px;flex-shrink:0;" data-tag-pin-provider="${d.provider}" data-tag-pin-id="${escapeHtml(d.fileId)}" data-tag-pin-name="${escapeHtml(d.name)}">열기</button>
+                </div>`,
             )
             .join('');
 
     this.sidebarBodyEl.innerHTML = `
-      <input type="search" class="tag-search" id="tag-search-input" value="${escapeHtml(this.tagQuery)}" placeholder="태그 검색 (예: 마루노트, 업무)..." />
+      <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
+        <input type="search" class="tag-search" id="tag-search-input" style="margin-bottom:0;flex:1;" value="${escapeHtml(this.tagQuery)}" placeholder="태그 검색..." />
+        <button type="button" class="small-btn" id="btn-tags-hash-report" style="height:30px;padding:0 8px;font-size:11px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px;">${iconSvg('hash', 12)} 요약</button>
+      </div>
       <div class="tag-cloud">${chips || '<span style="font-size:12px;color:var(--muted);">아직 태그가 없습니다.</span>'}</div>
+      <div style="font-size:11px;color:var(--muted);margin-bottom:6px;">클릭 = 미리보기 · <strong>열기</strong> 또는 더블클릭 = 탭 고정</div>
       <div>${docRows}</div>
     `;
+
+    this.sidebarBodyEl.querySelector('#btn-tags-hash-report')?.addEventListener('click', () => {
+      void this.openTagHashReportModal();
+    });
 
     const input = this.sidebarBodyEl.querySelector<HTMLInputElement>('#tag-search-input');
     input?.addEventListener('input', () => {
@@ -1798,23 +2007,53 @@ export class MaruNoteWebApp {
       });
     });
 
+    const openDoc = async (provider: StorageProviderId, fileId: string, name: string, preview: boolean) => {
+      const existingTab = this.tabs.find((t) => t.provider === provider && (t.fileId === fileId || (fileId === '' && t.name === name)));
+      if (existingTab) {
+        if (!preview && existingTab.isPreview) {
+          existingTab.isPreview = false;
+          this.schedulePersist();
+        }
+        this.activeTabId = existingTab.tabId;
+        this.renderAll();
+        return;
+      }
+      try {
+        const content = await this.providers[provider].readFile(fileId);
+        this.openFileContentAsTab(provider, 'root', content, undefined, { preview });
+      } catch (err) {
+        this.toast(err instanceof Error ? err.message : '문서 열기 실패', true);
+      }
+    };
+
     this.sidebarBodyEl.querySelectorAll<HTMLButtonElement>('[data-tag-open-provider]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const provider = btn.dataset.tagOpenProvider as StorageProviderId;
-        const fileId = btn.dataset.tagOpenId ?? '';
-        const name = btn.dataset.tagOpenName ?? '';
-        const existingTab = this.tabs.find((t) => t.provider === provider && (t.fileId === fileId || t.name === name));
-        if (existingTab) {
-          this.activeTabId = existingTab.tabId;
-          this.renderAll();
-          return;
-        }
-        try {
-          const content = await this.providers[provider].readFile(fileId);
-          this.openFileContentAsTab(provider, 'root', content);
-        } catch (err) {
-          this.toast(err instanceof Error ? err.message : '문서 열기 실패', true);
-        }
+      btn.addEventListener('click', () => {
+        void openDoc(
+          btn.dataset.tagOpenProvider as StorageProviderId,
+          btn.dataset.tagOpenId ?? '',
+          btn.dataset.tagOpenName ?? '',
+          true,
+        );
+      });
+      btn.addEventListener('dblclick', () => {
+        void openDoc(
+          btn.dataset.tagOpenProvider as StorageProviderId,
+          btn.dataset.tagOpenId ?? '',
+          btn.dataset.tagOpenName ?? '',
+          false,
+        );
+      });
+    });
+
+    this.sidebarBodyEl.querySelectorAll<HTMLButtonElement>('[data-tag-pin-provider]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void openDoc(
+          btn.dataset.tagPinProvider as StorageProviderId,
+          btn.dataset.tagPinId ?? '',
+          btn.dataset.tagPinName ?? '',
+          false,
+        );
       });
     });
   }
@@ -2230,6 +2469,146 @@ export class MaruNoteWebApp {
       }
       close();
       this.openFilesCompareTab(optA, optB);
+    });
+  }
+
+  private openEntryMetaModal(entry: FileEntry): void {
+    const key = makeItemKey(entry.provider, entry.id);
+    let selectedColor: string | null = this.explorerMeta.colors[key] ?? null;
+    const currentRemark = this.explorerMeta.remarks[key] ?? '';
+
+    const swatches = EXPLORER_COLOR_PALETTE.map(
+      (c) =>
+        `<button type="button" class="color-choice ${selectedColor === c.hex ? 'is-active' : ''}" data-pick-color="${c.hex}" title="${c.label}" style="background:${c.hex};" aria-label="${c.label}"></button>`,
+    ).join('');
+
+    this.appModalEl.innerHTML = `
+      <div class="modal-card" style="max-width:400px;">
+        <div class="modal-header">
+          <h2 class="modal-title">${iconSvg('palette', 17)} 색상 · 메모 설정</h2>
+          <button type="button" class="icon-btn" id="meta-close" aria-label="닫기">${iconSvg('close', 16)}</button>
+        </div>
+        <div class="modal-body">
+          <div style="font-size:12.5px;font-weight:600;margin-bottom:8px;">${escapeHtml(entry.name)}</div>
+          <label style="font-size:12px;color:var(--muted);">구분 색상</label>
+          <div class="color-palette-grid">
+            ${swatches}
+            <button type="button" class="small-btn" id="meta-clear-color">색상 해제</button>
+          </div>
+          <div style="margin-top:12px;">
+            <label style="font-size:12px;color:var(--muted);">메모 (Remark — 이름 옆에 표시)</label>
+            <input type="text" class="cloud-key-input" id="meta-remark-input" maxlength="60" value="${escapeHtml(currentRemark)}" placeholder="예: 주요 프로젝트, 주간 보고..." style="margin-top:4px;" />
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="small-btn" id="meta-cancel">취소</button>
+          <button type="button" class="small-btn accent" id="meta-save">저장</button>
+        </div>
+      </div>
+    `;
+    this.appModalEl.classList.remove('is-hidden');
+
+    const close = () => this.appModalEl.classList.add('is-hidden');
+    this.appModalEl.querySelector('#meta-close')?.addEventListener('click', close);
+    this.appModalEl.querySelector('#meta-cancel')?.addEventListener('click', close);
+    this.appModalEl.querySelectorAll<HTMLButtonElement>('[data-pick-color]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        selectedColor = btn.dataset.pickColor ?? null;
+        this.appModalEl.querySelectorAll('.color-choice').forEach((el) => {
+          el.classList.toggle('is-active', el === btn);
+        });
+      });
+    });
+    this.appModalEl.querySelector('#meta-clear-color')?.addEventListener('click', () => {
+      selectedColor = null;
+      this.appModalEl.querySelectorAll('.color-choice').forEach((el) => el.classList.remove('is-active'));
+    });
+    this.appModalEl.querySelector('#meta-save')?.addEventListener('click', () => {
+      const remarkVal = (this.appModalEl.querySelector('#meta-remark-input') as HTMLInputElement)?.value ?? '';
+      this.explorerMeta = setItemColor(this.explorerMeta, entry.provider, entry.id, selectedColor);
+      this.explorerMeta = setItemRemark(this.explorerMeta, entry.provider, entry.id, remarkVal);
+      this.renderFilesSidebar();
+      close();
+      this.toast('색상 · 메모를 저장했습니다.');
+    });
+  }
+
+  private async openTagHashReportModal(): Promise<void> {
+    await this.refreshVaultTagCache();
+    const map = new Map<string, { name: string; providerLabel: string; content: string }>();
+    for (const item of this.vaultDocsCache) {
+      map.set(`vault:${item.entry.id}`, {
+        name: item.entry.name,
+        providerLabel: SOURCE_BADGES.vault.label,
+        content: item.content,
+      });
+    }
+    for (const t of this.tabs) {
+      if (t.kind !== 'markdown') continue;
+      map.set(`${t.provider}:${t.fileId || t.tabId}`, {
+        name: t.name,
+        providerLabel: SOURCE_BADGES[t.provider].label,
+        content: t.content,
+      });
+    }
+
+    const items = await buildTagHashReport(Array.from(map.values()));
+    const markdown = formatTagReportMarkdown(items);
+
+    const rowsHtml = items.length === 0
+      ? `<tr><td colspan="4" style="text-align:center;color:var(--muted);">집계할 마크다운 문서가 없습니다.</td></tr>`
+      : items
+          .map(
+            (it) => `<tr>
+              <td><strong>${escapeHtml(it.name)}</strong><div style="font-size:10.5px;color:var(--muted);">${escapeHtml(it.providerLabel)}</div></td>
+              <td>${escapeHtml(it.title)}</td>
+              <td>${it.tags.length > 0 ? it.tags.map((t) => `<span class="tag-chip" style="height:20px;font-size:10.5px;margin:1px;">#${escapeHtml(t)}</span>`).join(' ') : '<span style="color:var(--muted);">-</span>'}</td>
+              <td><code style="font-size:11px;" title="${escapeHtml(it.sha256)}">${escapeHtml(it.shortHash)}</code></td>
+            </tr>`,
+          )
+          .join('');
+
+    this.appModalEl.innerHTML = `
+      <div class="modal-card" style="max-width:720px;width:94vw;">
+        <div class="modal-header">
+          <h2 class="modal-title">${iconSvg('hash', 17)} 문서별 태그 · SHA-256 해시 요약 (${items.length}개)</h2>
+          <button type="button" class="icon-btn" id="rep-close" aria-label="닫기">${iconSvg('close', 16)}</button>
+        </div>
+        <div class="modal-body" style="max-height:60vh;overflow:auto;">
+          <table class="report-table">
+            <thead>
+              <tr><th>문서</th><th>제목</th><th>태그</th><th>SHA-256</th></tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="small-btn" id="rep-copy">마크다운 복사</button>
+          <button type="button" class="small-btn accent" id="rep-open-doc">새 문서로 열기</button>
+          <button type="button" class="small-btn" id="rep-done">닫기</button>
+        </div>
+      </div>
+    `;
+    this.appModalEl.classList.remove('is-hidden');
+
+    const close = () => this.appModalEl.classList.add('is-hidden');
+    this.appModalEl.querySelector('#rep-close')?.addEventListener('click', close);
+    this.appModalEl.querySelector('#rep-done')?.addEventListener('click', close);
+    this.appModalEl.querySelector('#rep-copy')?.addEventListener('click', () => {
+      void navigator.clipboard?.writeText(markdown).then(() => this.toast('요약 마크다운을 복사했습니다.'));
+    });
+    this.appModalEl.querySelector('#rep-open-doc')?.addEventListener('click', async () => {
+      const filename = `태그_해시_요약_${new Date().toISOString().slice(0, 10)}.md`;
+      const entry = await this.vault.createFile('root', filename, markdown);
+      this.openFileContentAsTab(
+        'vault',
+        'root',
+        { id: entry.id, name: entry.name, mimeType: 'text/markdown; charset=utf-8', kind: 'markdown', text: markdown },
+        entry.path,
+      );
+      await this.refreshVaultTagCache();
+      close();
+      this.toast(`"${filename}" 문서를 생성했습니다.`);
     });
   }
 

@@ -63,6 +63,7 @@ export interface DocumentTabState {
   pdfPage: number;
   pdfZoom: number;
   isEphemeral?: boolean;
+  isPreview?: boolean;
 }
 
 export interface CloudConfig {
@@ -115,6 +116,7 @@ export interface PersistedSession {
     dirty: boolean;
     mode: EditorMode;
     isEphemeral?: boolean;
+    isPreview?: boolean;
   }>;
   activeTabId: string | null;
   settings: AppSettings;
