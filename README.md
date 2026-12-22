@@ -87,3 +87,20 @@ python main.py
 | `F11` / `Ctrl+Shift+O` | 집중 모드 / 사이드바(목차·폴더·태그) 토글 |
 | `Ctrl+마우스 휠` / `Ctrl++` / `Ctrl+-` | 화면 배율 확대·축소 (`Ctrl+Alt+0`: 100% 초기화) |
 | `Ctrl+Shift+T` / `Ctrl+,` / `Ctrl+P` | 테마 전환 / 설정 / 인쇄 |
+
+## 태블릿 PWA 웹앱 (`web/` · 1단계 완료)
+
+Android 태블릿 · iPad 등 모바일 환경에서도 브라우저 및 홈 화면 앱(PWA)으로 사용할 수 있는 경량 웹 버전입니다.
+
+- **배포 예정 주소 (GitHub Pages)**: `https://giju-choi.github.io/MaruNote/` ([deploy-web.yml](.github/workflows/deploy-web.yml))
+- **지원 저장소 5종**: 오프라인 보관함(`IndexedDB`), 기기 로컬·iCloud 파일, **Google Drive**, **Microsoft OneDrive**, **Dropbox** (무서버 OAuth 2.0 / PKCE 방식 · 설정 안내: [web/CLOUD_SETUP.md](web/CLOUD_SETUP.md))
+- **주요 기능**: `편집`/`분할`/`읽기`, 라이트·세피아·다크 테마, 하단 멀티 탭, `목차 | 파일 | 태그` 사이드바, 코드(`.sql`/`.py`/`.bat`/`.json`) 구문 강조, PDF 열람 및 **MD로 변환**, `.md`/`.txt`/`.html`/PDF 인쇄 내보내기, 오프라인 캐시(`sw.js`)
+- **로컬 실행 및 검증**:
+  ```bash
+  cd web
+  npm install
+  npm run dev     # 개발 서버
+  npm test        # Vitest 단위 테스트
+  npm run build   # 프로덕션 빌드 (dist/)
+  ```
+- **2단계 로드맵**: `web/` 빌드를 **Capacitor**로 패키징해 Android 태블릿용 `.apk`/`.aab` 앱으로 마무리할 수 있도록 상대 경로(`./`) 기반으로 구성되어 있습니다.

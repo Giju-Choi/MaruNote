@@ -1,0 +1,55 @@
+@media print {
+  @page {
+    margin: 14mm 16mm;
+  }
+
+  html,
+  body,
+  .app-shell,
+  .workspace,
+  .main-area,
+  .pane-preview,
+  .preview-scroll {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    display: block !important;
+  }
+
+  .top-header,
+  .format-ribbon,
+  .sidebar,
+  .sidebar-backdrop,
+  .doc-tag-bar,
+  .bottom-tabs,
+  .status-bar,
+  .find-bar,
+  .pane-editor,
+  .split-divider,
+  .pdf-toolbar,
+  .modal-backdrop,
+  .toast-container,
+  .code-copy-btn {
+    display: none !important;
+  }
+
+  .preview-content {
+    max-width: 100% !important;
+    padding: 0 !important;
+    font-size: 11pt !important;
+    color: #111827 !important;
+  }
+
+  .preview-content pre,
+  .preview-content blockquote,
+  .preview-content table {
+    break-inside: avoid;
+  }
+
+  .preview-content a {
+    color: #1d4ed8 !important;
+    text-decoration: underline !important;
+  }
+}

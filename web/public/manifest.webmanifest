@@ -1,0 +1,45 @@
+{
+  "name": "Maru Note (마루 노트)",
+  "short_name": "Maru Note",
+  "description": "가볍고 빠른 태블릿 최적화 마크다운·코드·PDF 노트 편집기 (오프라인 보관함, 로컬/iCloud, Google Drive, OneDrive, Dropbox)",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "lang": "ko",
+  "theme_color": "#2563EB",
+  "background_color": "#F7F6F3",
+  "categories": ["productivity", "utilities"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "file_handlers": [
+    {
+      "action": "./",
+      "accept": {
+        "text/markdown": [".md", ".markdown", ".mdown", ".mdx"],
+        "text/plain": [".txt", ".sql", ".py", ".bat", ".cmd", ".yaml", ".yml"],
+        "application/json": [".json"],
+        "text/csv": [".csv"],
+        "application/pdf": [".pdf"]
+      }
+    }
+  ]
+}

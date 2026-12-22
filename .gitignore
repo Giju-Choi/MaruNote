@@ -10,3 +10,8 @@ installer/build/
 *.egg-info/
 .DS_Store
 Thumbs.db
+web/node_modules/
+web/dist/
+web/.vite/
+web/android/app/build/
+web/android/.gradle/

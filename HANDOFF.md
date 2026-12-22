@@ -229,3 +229,17 @@ python3 installer/build_offline_windows_installer.py --update-only
    - *방향*: 사용자 지정 폴더 색상과 충돌하지 않도록 폴더 오른쪽 **`최근 N` 배지** 표시 및 탐색기 상단 **`이름순 / 최근 업데이트순`** 정렬 토글 검토.
 3. **원문 ↔ 수정본 분할 비교 및 `<space>`/`<br>` 선택 적용 + 디스크 임시저장(`drafts/`) — ✅ `v1.00` 구현 완료**
    - *구현 내용*: `CompareTab` 내 청록색 `[원문·수정본]` 전용 모드(`Ctrl+Alt+D`), `~/.maru_note/drafts/` SSD 자동 임시저장(`DraftStore`), 텍스트 변경 제외 `<space>`/`<br>`·빈 줄 전용 선택/일괄 원문 반영(`되돌리기`/`Ctrl+Z`), 외부 변경 감지 경고 및 `완료 · 원문 저장` 원자적 커밋 구현 완료.
+
+---
+
+## 7. 태블릿 PWA 웹앱 (`web/`) 및 Android 2단계 로드맵
+
+데스크톱(`v1.10` / MSIX `1.1.0.0`) 빌드 스크립트(`build_msix.py`, `maru_note_setup.nsi`)는 명시 경로만 패키징하므로 동일 저장소의 `web/` 디렉터리에 별도 분리 영향 없이 배치했습니다.
+
+- **1단계 (완료): 태블릿 최적화 PWA (`web/`)**
+  - Vite + Vanilla TypeScript + Vanilla CSS (`marked`, `dompurify`, `pdfjs-dist` 지연 로드, `base: './'`)
+  - 5개 저장소 통합 인터페이스(`web/src/storage/`): `VaultProvider`(`IndexedDB` 오프라인 보관함), `LocalProvider`(File System Access API + iPadOS 파일/iCloud 폴백), `GoogleDriveProvider`(REST v3), `OneDriveProvider`(Graph v1.0 PKCE), `DropboxProvider`(HTTP v2 PKCE · `encodeDropboxApiArg` 한글 안전 인코딩)
+  - OAuth 2.0 설정 가이드: `web/CLOUD_SETUP.md` · 자동 배포 워크플로우: `.github/workflows/deploy-web.yml` (`https://giju-choi.github.io/MaruNote/`)
+  - 테스트: `cd web && npm run typecheck && npm test && npm run build` (Vitest 13개 통과, 초기 번들 약 `62 KB` gzipped)
+- **2단계 (예정): Capacitor Android 태블릿 패키징**
+  - `web/dist`를 그대로 감싸 `@capacitor/android` · `@capacitor/filesystem` · 앱 스킴 OAuth 리디렉션으로 `.apk`/`.aab` 생성 예정
