@@ -386,6 +386,21 @@ ICONS: dict[str, str] = {
         '<rect x="7" y="6" width="13" height="15" rx="1.8"/>'
         '<path d="M4 17V5a2 2 0 0 1 2-2h10"/>'
     ),
+    "eyedropper": (
+        '<path d="M14.5 5.5l4 4"/>'
+        '<path d="M16 4l4 4-2.1 2.1-4-4L16 4z"/>'
+        '<path d="M13.9 6.1L5.2 14.8 4 20l5.2-1.2 8.7-8.7"/>'
+    ),
+    "text_replace": (
+        '<path d="M4 6h10"/>'
+        '<path d="M9 6v12"/>'
+        '<path d="M14.5 19.5l1.1-4.1 4.6-4.6a1.4 1.4 0 0 1 2 2l-4.6 4.6-3.1 2.1z"/>'
+    ),
+    "stamp": (
+        '<path d="M5 20h14"/>'
+        '<path d="M6 17h12v-2.2a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2V17z"/>'
+        '<path d="M10.2 12.8l-.6-4.6a2.4 2.4 0 1 1 4.8 0l-.6 4.6"/>'
+    ),
 }
 
 EXPLORER_COLOR_PRESETS: tuple[tuple[str, str], ...] = (

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import html
+import json
 import os
 import re
 import uuid
@@ -10,12 +10,12 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import pymupdf
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
-    QAction,
     QColor,
     QDragEnterEvent,
     QDropEvent,
+    QFont,
     QImage,
     QKeySequence,
     QPainter,
@@ -30,9 +30,11 @@ from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QCheckBox,
+    QColorDialog,
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -43,6 +45,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPlainTextEdit,
+    QPushButton,
     QScrollArea,
     QSpinBox,
     QToolButton,
@@ -52,9 +55,26 @@ from PySide6.QtWidgets import (
 
 from md_editor.icons import make_icon
 from md_editor.md_codec import DocumentStats, TocEntry, TypographyConfig
+from md_editor.pdf_fonts import (
+    FontMatchResult,
+    PdfTextStyle,
+    annot_visual_rect,
+    attach_visual_doc_as_annot_ap,
+    build_freetext_ap_doc,
+    build_image_stamp_ap_doc,
+    extract_span_style_near_point,
+    extract_text_target_at,
+    hex_to_rgb01,
+    list_available_font_families,
+    resolve_font_for_style,
+    sample_page_bg_color,
+    visual_to_unrot_rect,
+)
 from md_editor.themes import LIGHT_PALETTE, ThemePalette
 
 _PAGE_TOKEN_RE = re.compile(r"^(\d+)(?:\s*-\s*(\d+))?$")
+_MOVABLE_ANNOT_TYPES = frozenset({"FreeText", "Stamp", "Text"})
+_RESIZABLE_ANNOT_TYPES = frozenset({"FreeText", "Stamp"})
 
 
 def parse_page_range(spec: str, total_pages: int) -> list[int]:
@@ -101,60 +121,189 @@ def save_pdf_atomic(doc: pymupdf.Document, target_path: Path) -> None:
         raise
 
 
-def _hex_to_rgb01(hex_color: str) -> tuple[float, float, float]:
-    c = QColor(hex_color)
-    if not c.isValid():
-        return (0.11, 0.25, 0.68)
-    return (c.redF(), c.greenF(), c.blueF())
+_hex_to_rgb01 = hex_to_rgb01
+
+
+def _annot_type_name(annot: pymupdf.Annot) -> str:
+    if isinstance(annot.type, (tuple, list)) and len(annot.type) > 1:
+        return str(annot.type[1])
+    return ""
 
 
 class _PdfFreeTextDialog(QDialog):
-    """Lightweight dialog for inserting or editing a PDF FreeText text box."""
+    """Dialog for inserting/editing a PDF FreeText box with document font matching & styling."""
 
     COLOR_CHOICES: tuple[tuple[str, str], ...] = (
         ("검정", "#111827"),
         ("파랑", "#1D4ED8"),
         ("빨강", "#DC2626"),
         ("초록", "#15803D"),
+        ("회색", "#4B5563"),
+        ("흰색", "#FFFFFF"),
+    )
+    BG_MODES: tuple[tuple[str, str], ...] = (
+        ("투명 (배경 없음)", "transparent"),
+        ("흰색 덮기", "white"),
+        ("연노랑 메모 상자", "note"),
+        ("사용자 색상", "custom"),
     )
 
     def __init__(
         self,
         initial_text: str = "",
+        initial_style: Optional[PdfTextStyle] = None,
+        font_match: Optional[FontMatchResult] = None,
+        show_redact_option: bool = False,
         title: str = "PDF 텍스트 상자",
         parent=None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.setMinimumWidth(380)
+        self.setMinimumWidth(440)
+        self._base_style = (initial_style or PdfTextStyle(fontsize=12.0, text_color_hex="#1D4ED8", bg_mode="note", border=True)).normalized()
+        self._custom_text_color = self._base_style.text_color_hex
+        self._custom_bg_color = self._base_style.bg_color_hex
 
         root = QVBoxLayout(self)
         root.setSpacing(10)
+
+        # Detected font status banner
+        info_parts: list[str] = []
+        if self._base_style.source_note:
+            info_parts.append(self._base_style.source_note)
+        elif self._base_style.font_family:
+            info_parts.append(f"폰트: {self._base_style.font_family} {self._base_style.fontsize:g}pt")
+        if font_match is not None and font_match.note:
+            info_parts.append(font_match.note)
+        self.font_info_label = QLabel(" · ".join(info_parts) if info_parts else "문서 폰트 자동 감지 대기 (직접 선택 가능)")
+        self.font_info_label.setWordWrap(True)
+        self.font_info_label.setStyleSheet(
+            "QLabel { background: #EFF6FF; color: #1E3A8A; border: 1px solid #BFDBFE; "
+            "border-radius: 6px; padding: 6px 8px; font-size: 11px; }"
+        )
+        root.addWidget(self.font_info_label)
 
         root.addWidget(QLabel("PDF 페이지에 넣을 내용을 입력하세요:"))
         self.text_edit = QPlainTextEdit()
         self.text_edit.setPlaceholderText("여기에 텍스트를 입력하세요 (한글/영문 지원)")
         self.text_edit.setPlainText(initial_text)
-        self.text_edit.setMinimumHeight(96)
+        self.text_edit.setMinimumHeight(88)
         root.addWidget(self.text_edit)
 
         form = QFormLayout()
-        self.size_spin = QSpinBox()
-        self.size_spin.setRange(8, 36)
-        self.size_spin.setValue(12)
-        self.size_spin.setSuffix(" pt")
-        form.addRow("글자 크기:", self.size_spin)
+        form.setSpacing(8)
 
+        # Font selector
+        self.font_combo = QComboBox()
+        self.font_combo.setEditable(False)
+        detected_name = self._base_style.font_family or self._base_style.raw_pdf_font
+        auto_label = f"문서 폰트 자동 ({detected_name})" if detected_name else "시스템 기본 폰트 (고딕)"
+        self.font_combo.addItem(auto_label, "")
+        available_fams = list_available_font_families()
+        for fam in available_fams:
+            self.font_combo.addItem(fam, fam)
+        # If editing an existing box with a specific chosen family, select it cleanly
+        if self._base_style.font_family and not self._base_style.raw_pdf_font:
+            idx = self.font_combo.findData(self._base_style.font_family)
+            if idx >= 0:
+                self.font_combo.setCurrentIndex(idx)
+        form.addRow("글꼴:", self.font_combo)
+
+        # Size + B/I + Align row
+        typo_row = QHBoxLayout()
+        typo_row.setSpacing(6)
+        self.size_spin = QDoubleSpinBox()
+        self.size_spin.setRange(6.0, 72.0)
+        self.size_spin.setSingleStep(0.5)
+        self.size_spin.setDecimals(1)
+        self.size_spin.setValue(self._base_style.fontsize)
+        self.size_spin.setSuffix(" pt")
+        typo_row.addWidget(self.size_spin)
+
+        self.btn_bold = QToolButton()
+        self.btn_bold.setText("B")
+        self.btn_bold.setToolTip("굵게")
+        self.btn_bold.setCheckable(True)
+        self.btn_bold.setChecked(self._base_style.bold)
+        self.btn_bold.setFixedWidth(28)
+        bf = QFont()
+        bf.setBold(True)
+        self.btn_bold.setFont(bf)
+        typo_row.addWidget(self.btn_bold)
+
+        self.btn_italic = QToolButton()
+        self.btn_italic.setText("I")
+        self.btn_italic.setToolTip("기울임")
+        self.btn_italic.setCheckable(True)
+        self.btn_italic.setChecked(self._base_style.italic)
+        self.btn_italic.setFixedWidth(28)
+        itf = QFont()
+        itf.setItalic(True)
+        self.btn_italic.setFont(itf)
+        typo_row.addWidget(self.btn_italic)
+
+        self.align_combo = QComboBox()
+        self.align_combo.addItem("왼쪽", "left")
+        self.align_combo.addItem("가운데", "center")
+        self.align_combo.addItem("오른쪽", "right")
+        aidx = self.align_combo.findData(self._base_style.align)
+        self.align_combo.setCurrentIndex(max(0, aidx))
+        typo_row.addWidget(self.align_combo)
+        typo_row.addStretch(1)
+        form.addRow("크기/서식:", typo_row)
+
+        # Text color row
+        color_row = QHBoxLayout()
+        color_row.setSpacing(6)
         self.color_combo = QComboBox()
-        for label, hex_val in self.COLOR_CHOICES:
-            self.color_combo.addItem(label, hex_val)
-        self.color_combo.setCurrentIndex(1)  # default 파랑 for clear visual contrast
-        form.addRow("글자 색상:", self.color_combo)
+        matched_color_idx = -1
+        for i, (label, hex_val) in enumerate(self.COLOR_CHOICES):
+            self.color_combo.addItem(f"{label} ({hex_val})", hex_val)
+            if hex_val.upper() == self._base_style.text_color_hex.upper():
+                matched_color_idx = i
+        if matched_color_idx < 0:
+            self.color_combo.addItem(f"감지/사용자 ({self._base_style.text_color_hex})", self._base_style.text_color_hex)
+            matched_color_idx = self.color_combo.count() - 1
+        self.color_combo.setCurrentIndex(matched_color_idx)
+        self.color_combo.currentIndexChanged.connect(self._on_color_combo_changed)
+        color_row.addWidget(self.color_combo, 1)
+
+        self.btn_color_pick = QPushButton("색상...")
+        self.btn_color_pick.clicked.connect(self._pick_text_color)
+        color_row.addWidget(self.btn_color_pick)
+        form.addRow("글자 색상:", color_row)
+
+        # Background style row
+        bg_row = QHBoxLayout()
+        bg_row.setSpacing(6)
+        self.bg_combo = QComboBox()
+        for label, mode in self.BG_MODES:
+            self.bg_combo.addItem(label, mode)
+        bidx = self.bg_combo.findData(self._base_style.bg_mode)
+        self.bg_combo.setCurrentIndex(max(0, bidx))
+        self.bg_combo.currentIndexChanged.connect(self._sync_bg_controls)
+        bg_row.addWidget(self.bg_combo, 1)
+
+        self.btn_bg_pick = QPushButton("배경색...")
+        self.btn_bg_pick.clicked.connect(self._pick_bg_color)
+        bg_row.addWidget(self.btn_bg_pick)
+        form.addRow("배경 스타일:", bg_row)
+
         root.addLayout(form)
 
-        self.chk_bg = QCheckBox("연노랑 배경 상자 및 테두리 표시")
-        self.chk_bg.setChecked(True)
-        root.addWidget(self.chk_bg)
+        opts_row = QHBoxLayout()
+        self.chk_border = QCheckBox("테두리 표시")
+        self.chk_border.setChecked(self._base_style.border)
+        opts_row.addWidget(self.chk_border)
+        opts_row.addStretch(1)
+        root.addLayout(opts_row)
+
+        self.chk_redact = QCheckBox("원본 PDF 글자 지우고 교체 (표 선·이미지 유지)")
+        self.chk_redact.setChecked(show_redact_option)
+        self.chk_redact.setVisible(show_redact_option)
+        root.addWidget(self.chk_redact)
+
+        self._sync_bg_controls()
 
         btns = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -167,23 +316,82 @@ class _PdfFreeTextDialog(QDialog):
 
         self.text_edit.setFocus()
 
-    def values(self) -> tuple[str, int, str, bool]:
+    def _on_color_combo_changed(self, _idx: int) -> None:
+        val = self.color_combo.currentData()
+        if isinstance(val, str) and QColor(val).isValid():
+            self._custom_text_color = val.upper()
+
+    def _pick_text_color(self) -> None:
+        chosen = QColorDialog.getColor(QColor(self._custom_text_color), self, "글자 색상 선택")
+        if not chosen.isValid():
+            return
+        hx = chosen.name().upper()
+        self._custom_text_color = hx
+        idx = self.color_combo.findData(hx)
+        if idx < 0:
+            self.color_combo.addItem(f"사용자 ({hx})", hx)
+            idx = self.color_combo.count() - 1
+        self.color_combo.setCurrentIndex(idx)
+
+    def _pick_bg_color(self) -> None:
+        chosen = QColorDialog.getColor(QColor(self._custom_bg_color), self, "배경 색상 선택")
+        if not chosen.isValid():
+            return
+        self._custom_bg_color = chosen.name().upper()
+        self.btn_bg_pick.setText(f"배경 ({self._custom_bg_color})")
+
+    def _sync_bg_controls(self) -> None:
+        is_custom = self.bg_combo.currentData() == "custom"
+        self.btn_bg_pick.setEnabled(is_custom)
+        if is_custom:
+            self.btn_bg_pick.setText(f"배경 ({self._custom_bg_color})")
+        else:
+            self.btn_bg_pick.setText("배경색...")
+
+    def values(self) -> tuple[str, PdfTextStyle, bool]:
+        chosen_fam = str(self.font_combo.currentData() or "").strip()
+        if chosen_fam:
+            raw_font = ""
+            family = chosen_fam
+        else:
+            raw_font = self._base_style.raw_pdf_font
+            family = self._base_style.font_family
+        bg_mode = str(self.bg_combo.currentData() or "transparent")
+        border_col = "#D1B84D" if bg_mode == "note" else "#64748B"
+        style = PdfTextStyle(
+            raw_pdf_font=raw_font,
+            font_family=family,
+            fontsize=float(self.size_spin.value()),
+            bold=bool(self.btn_bold.isChecked()),
+            italic=bool(self.btn_italic.isChecked()),
+            text_color_hex=self._custom_text_color,
+            bg_mode=bg_mode,
+            bg_color_hex=self._custom_bg_color if bg_mode == "custom" else ("#FFFFFF" if bg_mode == "white" else "#FFFCE0"),
+            border=bool(self.chk_border.isChecked()),
+            border_color_hex=border_col,
+            align=str(self.align_combo.currentData() or "left"),
+            source_note=self._base_style.source_note,
+        ).normalized()
         return (
             self.text_edit.toPlainText().strip(),
-            int(self.size_spin.value()),
-            str(self.color_combo.currentData() or "#1D4ED8"),
-            bool(self.chk_bg.isChecked()),
+            style,
+            bool(self.chk_redact.isChecked()) if self.chk_redact.isVisible() else False,
         )
 
 
 class _PdfPageWidget(QWidget):
-    """Interactive canvas displaying one PDF page and emitting annotation gestures."""
+    """Interactive canvas displaying one PDF page and emitting annotation/edit gestures."""
 
     markup_requested = Signal(int, str, object)  # page_index, tool, list[tuple[float,float,float,float]]
     note_requested = Signal(int, float, float)  # page_index, x_pt, y_pt
     freetext_requested = Signal(int, float, float, float, float)  # page_index, x0, y0, x1, y1
     delete_annot_requested = Signal(int, float, float)  # page_index, x_pt, y_pt
     annot_edit_requested = Signal(int, int)  # page_index, annot_xref
+    annot_rect_changed = Signal(int, int, float, float, float, float)  # page_index, xref, x0, y0, x1, y1 (vis pt)
+    annot_selected = Signal(int, int)  # page_index, xref (-1 when cleared)
+    eyedropper_requested = Signal(int, float, float)  # page_index, x_pt, y_pt
+    text_replace_requested = Signal(int, float, float, float, float)  # page_index, x0, y0, x1, y1 (vis pt)
+    image_place_requested = Signal(int, float, float, float, float)  # page_index, x0, y0, x1, y1 (vis pt)
     page_rotate_requested = Signal(int, int)  # page_index, delta_deg
     page_delete_requested = Signal(int)  # page_index
     selection_changed = Signal()
@@ -212,8 +420,16 @@ class _PdfPageWidget(QWidget):
         self._rendered_dpr: float = 0.0
 
         self._dragging: bool = False
+        self._interaction_mode: str = ""  # "" | "select_text" | "rubber" | "move_annot" | "resize_annot"
         self._drag_start_pt: Optional[tuple[float, float]] = None
         self._drag_end_pt: Optional[tuple[float, float]] = None
+        self._resize_handle: str = ""
+        self._interaction_orig_rect: Optional[tuple[float, float, float, float]] = None
+        self._preview_rect_pt: Optional[tuple[float, float, float, float]] = None
+
+        self._selected_annot_xref: int = -1
+        self._selected_annot_rect_pt: Optional[tuple[float, float, float, float]] = None
+        self._selected_annot_type: str = ""
 
         self._selected_word_rects: list[tuple[float, float, float, float]] = []
         self._selected_text: str = ""
@@ -261,6 +477,25 @@ class _PdfPageWidget(QWidget):
             self._selected_text = ""
             self.update()
 
+    def set_selected_annot(
+        self,
+        xref: int,
+        rect_pt: Optional[tuple[float, float, float, float]],
+        annot_type: str = "",
+    ) -> None:
+        self._selected_annot_xref = int(xref)
+        self._selected_annot_rect_pt = tuple(float(v) for v in rect_pt) if rect_pt is not None else None
+        self._selected_annot_type = str(annot_type or "")
+        self.update()
+
+    def clear_annot_selection(self) -> None:
+        if self._selected_annot_xref != -1 or self._selected_annot_rect_pt is not None:
+            self._selected_annot_xref = -1
+            self._selected_annot_rect_pt = None
+            self._selected_annot_type = ""
+            self._preview_rect_pt = None
+            self.update()
+
     def ensure_rendered(self) -> None:
         dpr = max(1.0, float(self.devicePixelRatioF()))
         if (
@@ -288,31 +523,79 @@ class _PdfPageWidget(QWidget):
         y = max(0.0, min(self.page_h_pt, float(pos.y()) / self._scale))
         return x, y
 
+    @staticmethod
+    def _handle_centers(rect_pt: tuple[float, float, float, float]) -> dict[str, tuple[float, float]]:
+        x0, y0, x1, y1 = rect_pt
+        mx = (x0 + x1) / 2.0
+        my = (y0 + y1) / 2.0
+        return {
+            "nw": (x0, y0),
+            "n": (mx, y0),
+            "ne": (x1, y0),
+            "e": (x1, my),
+            "se": (x1, y1),
+            "s": (mx, y1),
+            "sw": (x0, y1),
+            "w": (x0, my),
+        }
+
+    def _hit_resize_handle(self, pt_x: float, pt_y: float) -> str:
+        if (
+            self._selected_annot_xref < 0
+            or self._selected_annot_rect_pt is None
+            or self._selected_annot_type not in _RESIZABLE_ANNOT_TYPES
+        ):
+            return ""
+        tol = max(5.0, 7.5 / self._scale)
+        best_name = ""
+        best_dist = tol + 1.0
+        for name, (hx, hy) in self._handle_centers(self._selected_annot_rect_pt).items():
+            dx = abs(pt_x - hx)
+            dy = abs(pt_y - hy)
+            if dx <= tol and dy <= tol:
+                dist = (dx * dx + dy * dy) ** 0.5
+                if dist < best_dist:
+                    best_dist = dist
+                    best_name = name
+        return best_name
+
     def _find_annot_at(self, pt_x: float, pt_y: float) -> Optional[pymupdf.Annot]:
         page = self._page_getter(self.page_index)
         if page is None:
             return None
         pt = pymupdf.Point(pt_x, pt_y)
-        matched: Optional[pymupdf.Annot] = None
+        matched_movable: Optional[pymupdf.Annot] = None
+        matched_other: Optional[pymupdf.Annot] = None
         for annot in page.annots():
-            r = annot.rect
-            inflated = pymupdf.Rect(r.x0 - 4, r.y0 - 4, r.x1 + 4, r.y1 + 4)
+            r = annot_visual_rect(page, annot)
+            inflated = pymupdf.Rect(r.x0 - 4.0, r.y0 - 4.0, r.x1 + 4.0, r.y1 + 4.0)
             if inflated.contains(pt):
-                matched = annot
-        return matched
+                if _annot_type_name(annot) in _MOVABLE_ANNOT_TYPES:
+                    matched_movable = annot
+                else:
+                    matched_other = annot
+        return matched_movable if matched_movable is not None else matched_other
 
     @staticmethod
     def _annot_label(annot: pymupdf.Annot) -> str:
-        tname = annot.type[1] if isinstance(annot.type, (tuple, list)) and len(annot.type) > 1 else ""
+        tname = _annot_type_name(annot)
         names = {
             "Highlight": "형광펜",
             "Underline": "밑줄",
             "StrikeOut": "취소선",
             "Text": "메모",
             "FreeText": "텍스트 상자",
+            "Stamp": "이미지/서명",
         }
         kind = names.get(tname, tname or "주석")
         content = str((annot.info or {}).get("content") or "").strip()
+        if tname == "Stamp":
+            hint = f"[{kind}] {content}" if content else f"[{kind}]"
+            return f"{hint} (드래그: 이동 · 모서리: 크기 조절 · Delete: 삭제)"
+        if tname == "FreeText":
+            preview = content if len(content) <= 80 else content[:77] + "..."
+            base = f"[{kind}] {preview}" if preview else f"[{kind}]"
+            return f"{base} (드래그: 이동 · 더블클릭: 수정 · Delete: 삭제)"
         if content:
             preview = content if len(content) <= 120 else content[:117] + "..."
             return f"[{kind}] {preview}"
@@ -325,6 +608,8 @@ class _PdfPageWidget(QWidget):
         if page is None:
             return [], ""
         rx0, ry0, rx1, ry1 = rect_pt
+        rot = int(page.rotation) % 360
+        rot_mat = page.rotation_matrix if rot else None
         try:
             words = page.get_text("words")
         except Exception:
@@ -334,9 +619,12 @@ class _PdfPageWidget(QWidget):
         ordered: list[tuple[float, float, float, float, int, int, int, str]] = []
         for w in words:
             wx0, wy0, wx1, wy1, txt, blk_no, line_no, word_no = w[:8]
-            if wx1 < rx0 or wx0 > rx1 or wy1 < ry0 or wy0 > ry1:
+            wr = pymupdf.Rect(float(wx0), float(wy0), float(wx1), float(wy1))
+            if rot_mat is not None:
+                wr = wr * rot_mat
+            if wr.x1 < rx0 or wr.x0 > rx1 or wr.y1 < ry0 or wr.y0 > ry1:
                 continue
-            ordered.append((float(wx0), float(wy0), float(wx1), float(wy1), int(blk_no), int(line_no), int(word_no), str(txt)))
+            ordered.append((float(wr.x0), float(wr.y0), float(wr.x1), float(wr.y1), int(blk_no), int(line_no), int(word_no), str(txt)))
 
         ordered.sort(key=lambda item: (item[4], item[5], item[6]))
         for wx0, wy0, wx1, wy1, blk_no, line_no, _word_no, txt in ordered:
@@ -355,22 +643,137 @@ class _PdfPageWidget(QWidget):
 
         return merged_rects, "\n".join(line_texts)
 
+    def _cursor_for_handle(self, handle: str) -> Qt.CursorShape:
+        if handle in ("nw", "se"):
+            return Qt.CursorShape.SizeFDiagCursor
+        if handle in ("ne", "sw"):
+            return Qt.CursorShape.SizeBDiagCursor
+        if handle in ("n", "s"):
+            return Qt.CursorShape.SizeVerCursor
+        if handle in ("e", "w"):
+            return Qt.CursorShape.SizeHorCursor
+        return Qt.CursorShape.ArrowCursor
+
     def _update_cursor_for_tool(self, tool: str) -> None:
         if tool == "select":
             self.setCursor(Qt.CursorShape.IBeamCursor)
-        elif tool in ("highlight", "underline", "strikeout", "note", "freetext", "delete"):
+        elif tool in (
+            "highlight",
+            "underline",
+            "strikeout",
+            "note",
+            "freetext",
+            "delete",
+            "eyedropper",
+            "text_replace",
+            "image_stamp",
+        ):
             self.setCursor(Qt.CursorShape.CrossCursor)
         else:
             self.setCursor(Qt.CursorShape.ArrowCursor)
 
+    def _compute_resized_rect(
+        self,
+        orig: tuple[float, float, float, float],
+        handle: str,
+        cur_pt: tuple[float, float],
+        keep_aspect: bool,
+    ) -> tuple[float, float, float, float]:
+        x0, y0, x1, y1 = orig
+        cx, cy = cur_pt
+        min_w = 16.0 if self._selected_annot_type == "Stamp" else 24.0
+        min_h = 16.0 if self._selected_annot_type == "Stamp" else 16.0
+
+        if "w" in handle:
+            x0 = max(0.0, min(cx, x1 - min_w))
+        if "e" in handle:
+            x1 = min(self.page_w_pt, max(cx, x0 + min_w))
+        if "n" in handle:
+            y0 = max(0.0, min(cy, y1 - min_h))
+        if "s" in handle:
+            y1 = min(self.page_h_pt, max(cy, y0 + min_h))
+
+        if keep_aspect and handle in ("nw", "ne", "se", "sw"):
+            ow = max(1.0, orig[2] - orig[0])
+            oh = max(1.0, orig[3] - orig[1])
+            aspect = ow / oh
+            nw = max(min_w, x1 - x0)
+            nh = max(min_h, y1 - y0)
+            if (nw / nh) > aspect:
+                nw = max(min_w, nh * aspect)
+            else:
+                nh = max(min_h, nw / aspect)
+            if "w" in handle:
+                x0 = max(0.0, orig[2] - nw)
+                nw = orig[2] - x0
+                nh = min(nh, orig[3] if "n" in handle else (self.page_h_pt - orig[1]))
+            else:
+                x1 = min(self.page_w_pt, orig[0] + nw)
+                nw = x1 - orig[0]
+            if "n" in handle:
+                y0 = max(0.0, orig[3] - nh)
+                x_lim = nw
+                if "w" in handle:
+                    x0 = max(0.0, orig[2] - x_lim)
+                else:
+                    x1 = min(self.page_w_pt, orig[0] + x_lim)
+            else:
+                y1 = min(self.page_h_pt, orig[1] + nh)
+
+        return (x0, y0, max(x0 + min_w, x1), max(y0 + min_h, y1))
+
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             tool = self._tool_getter()
-            self._update_cursor_for_tool(tool)
             pt = self._to_pdf_pt(event.position())
-            self._dragging = True
             self._drag_start_pt = pt
             self._drag_end_pt = pt
+            self._dragging = True
+
+            if tool == "select":
+                # 1. Check 8 resize handles of currently selected annotation
+                handle = self._hit_resize_handle(pt[0], pt[1])
+                if handle and self._selected_annot_rect_pt is not None:
+                    self._interaction_mode = "resize_annot"
+                    self._resize_handle = handle
+                    self._interaction_orig_rect = self._selected_annot_rect_pt
+                    self._preview_rect_pt = self._selected_annot_rect_pt
+                    self.setCursor(self._cursor_for_handle(handle))
+                    self.update()
+                    event.accept()
+                    return
+
+                # 2. Check movable annotations (FreeText, Stamp, Text)
+                annot = self._find_annot_at(pt[0], pt[1])
+                if annot is not None and _annot_type_name(annot) in _MOVABLE_ANNOT_TYPES:
+                    page = self._page_getter(self.page_index)
+                    if page is not None:
+                        vr = annot_visual_rect(page, annot)
+                        r_tuple = (float(vr.x0), float(vr.y0), float(vr.x1), float(vr.y1))
+                        tname = _annot_type_name(annot)
+                        self.clear_selection()
+                        self.set_selected_annot(int(annot.xref), r_tuple, tname)
+                        self.annot_selected.emit(self.page_index, int(annot.xref))
+                        self._interaction_mode = "move_annot"
+                        self._interaction_orig_rect = r_tuple
+                        self._preview_rect_pt = r_tuple
+                        self.setCursor(Qt.CursorShape.SizeAllCursor)
+                        self.update()
+                        event.accept()
+                        return
+
+                # 3. Clicking empty area clears annotation selection and starts text selection
+                if self._selected_annot_xref >= 0:
+                    self.clear_annot_selection()
+                    self.annot_selected.emit(self.page_index, -1)
+                self._interaction_mode = "select_text"
+                self._update_cursor_for_tool(tool)
+                self.update()
+                event.accept()
+                return
+
+            self._interaction_mode = "rubber"
+            self._update_cursor_for_tool(tool)
             self.update()
             event.accept()
             return
@@ -378,13 +781,53 @@ class _PdfPageWidget(QWidget):
 
     def mouseMoveEvent(self, event) -> None:
         tool = self._tool_getter()
-        self._update_cursor_for_tool(tool)
+        pt = self._to_pdf_pt(event.position())
         if self._dragging:
-            self._drag_end_pt = self._to_pdf_pt(event.position())
+            self._drag_end_pt = pt
+            if self._interaction_mode == "move_annot" and self._interaction_orig_rect and self._drag_start_pt:
+                dx = pt[0] - self._drag_start_pt[0]
+                dy = pt[1] - self._drag_start_pt[1]
+                ox0, oy0, ox1, oy1 = self._interaction_orig_rect
+                w = ox1 - ox0
+                h = oy1 - oy0
+                nx0 = max(0.0, min(self.page_w_pt - w, ox0 + dx))
+                ny0 = max(0.0, min(self.page_h_pt - h, oy0 + dy))
+                self._preview_rect_pt = (nx0, ny0, nx0 + w, ny0 + h)
+                self.update()
+                event.accept()
+                return
+            if self._interaction_mode == "resize_annot" and self._interaction_orig_rect:
+                keep_aspect = (
+                    self._selected_annot_type == "Stamp"
+                    and not (event.modifiers() & Qt.KeyboardModifier.AltModifier)
+                )
+                self._preview_rect_pt = self._compute_resized_rect(
+                    self._interaction_orig_rect, self._resize_handle, pt, keep_aspect
+                )
+                self.update()
+                event.accept()
+                return
             self.update()
             event.accept()
             return
-        pt = self._to_pdf_pt(event.position())
+
+        # Hover cursor & tooltip
+        if tool == "select":
+            handle = self._hit_resize_handle(pt[0], pt[1])
+            if handle:
+                self.setCursor(self._cursor_for_handle(handle))
+                self.setToolTip("드래그하여 크기 조절")
+                return
+            annot = self._find_annot_at(pt[0], pt[1])
+            if annot is not None and _annot_type_name(annot) in _MOVABLE_ANNOT_TYPES:
+                self.setCursor(Qt.CursorShape.SizeAllCursor)
+            else:
+                self.setCursor(Qt.CursorShape.IBeamCursor)
+            self.setToolTip(self._annot_label(annot) if annot is not None else "")
+            super().mouseMoveEvent(event)
+            return
+
+        self._update_cursor_for_tool(tool)
         annot = self._find_annot_at(pt[0], pt[1])
         self.setToolTip(self._annot_label(annot) if annot is not None else "")
         super().mouseMoveEvent(event)
@@ -393,24 +836,44 @@ class _PdfPageWidget(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             pt = self._to_pdf_pt(event.position())
             annot = self._find_annot_at(pt[0], pt[1])
-            if annot is not None:
-                tname = annot.type[1] if isinstance(annot.type, (tuple, list)) and len(annot.type) > 1 else ""
-                if tname in ("Text", "FreeText"):
-                    self._dragging = False
-                    self._drag_start_pt = None
-                    self._drag_end_pt = None
-                    self.annot_edit_requested.emit(self.page_index, int(annot.xref))
-                    event.accept()
-                    return
+            if annot is not None and _annot_type_name(annot) in ("Text", "FreeText"):
+                self._dragging = False
+                self._interaction_mode = ""
+                self._drag_start_pt = None
+                self._drag_end_pt = None
+                self._preview_rect_pt = None
+                self._interaction_orig_rect = None
+                self.annot_edit_requested.emit(self.page_index, int(annot.xref))
+                event.accept()
+                return
         super().mouseDoubleClickEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self._dragging:
             self._dragging = False
+            mode = self._interaction_mode
+            self._interaction_mode = ""
             start_pt = self._drag_start_pt or self._to_pdf_pt(event.position())
             end_pt = self._to_pdf_pt(event.position())
+            orig_rect = self._interaction_orig_rect
+            preview_rect = self._preview_rect_pt
             self._drag_start_pt = None
             self._drag_end_pt = None
+            self._resize_handle = ""
+            self._interaction_orig_rect = None
+            self._preview_rect_pt = None
+
+            if mode in ("move_annot", "resize_annot") and orig_rect and preview_rect:
+                moved = any(abs(preview_rect[i] - orig_rect[i]) >= 1.5 for i in range(4))
+                if moved and self._selected_annot_xref >= 0:
+                    self.annot_rect_changed.emit(
+                        self.page_index,
+                        self._selected_annot_xref,
+                        *preview_rect,
+                    )
+                self.update()
+                event.accept()
+                return
 
             rx0, rx1 = min(start_pt[0], end_pt[0]), max(start_pt[0], end_pt[0])
             ry0, ry1 = min(start_pt[1], end_pt[1]), max(start_pt[1], end_pt[1])
@@ -439,15 +902,30 @@ class _PdfPageWidget(QWidget):
                 self.note_requested.emit(self.page_index, end_pt[0], end_pt[1])
                 self.update()
             elif tool == "freetext":
-                if w_pt >= 40.0 and h_pt >= 20.0:
+                if w_pt >= 36.0 and h_pt >= 16.0:
                     rect = (rx0, ry0, rx1, ry1)
                 else:
-                    box_w = min(220.0, max(100.0, self.page_w_pt - 16.0))
-                    box_h = min(54.0, max(32.0, self.page_h_pt - 16.0))
-                    bx0 = max(8.0, min(end_pt[0], self.page_w_pt - box_w - 8.0))
-                    by0 = max(8.0, min(end_pt[1], self.page_h_pt - box_h - 8.0))
+                    box_w = min(200.0, max(96.0, self.page_w_pt - 16.0))
+                    box_h = min(36.0, max(24.0, self.page_h_pt - 16.0))
+                    bx0 = max(6.0, min(end_pt[0], self.page_w_pt - box_w - 6.0))
+                    by0 = max(6.0, min(end_pt[1] - 6.0, self.page_h_pt - box_h - 6.0))
                     rect = (bx0, by0, bx0 + box_w, by0 + box_h)
                 self.freetext_requested.emit(self.page_index, *rect)
+                self.update()
+            elif tool == "eyedropper":
+                self.eyedropper_requested.emit(self.page_index, end_pt[0], end_pt[1])
+                self.update()
+            elif tool == "text_replace":
+                if w_pt >= 4.0 or h_pt >= 4.0:
+                    self.text_replace_requested.emit(self.page_index, rx0, ry0, rx1, ry1)
+                else:
+                    self.text_replace_requested.emit(self.page_index, end_pt[0], end_pt[1], end_pt[0], end_pt[1])
+                self.update()
+            elif tool == "image_stamp":
+                if w_pt >= 16.0 and h_pt >= 16.0:
+                    self.image_place_requested.emit(self.page_index, rx0, ry0, rx1, ry1)
+                else:
+                    self.image_place_requested.emit(self.page_index, end_pt[0], end_pt[1], end_pt[0], end_pt[1])
                 self.update()
             elif tool == "delete":
                 self.delete_annot_requested.emit(self.page_index, end_pt[0], end_pt[1])
@@ -491,30 +969,45 @@ class _PdfPageWidget(QWidget):
             menu.addSeparator()
 
         if annot is not None:
-            tname = annot.type[1] if isinstance(annot.type, (tuple, list)) and len(annot.type) > 1 else ""
+            tname = _annot_type_name(annot)
             xref = int(annot.xref)
             if tname in ("Text", "FreeText"):
                 menu.addAction(
                     "메모/텍스트 편집...",
                     lambda p=self.page_index, x=xref: self.annot_edit_requested.emit(p, x),
                 )
+            del_label = "이 이미지 삭제" if tname == "Stamp" else "이 주석 삭제"
             menu.addAction(
-                "이 주석 삭제",
+                del_label,
                 lambda p=self.page_index, x=pt[0], y=pt[1]: self.delete_annot_requested.emit(p, x, y),
             )
             menu.addSeparator()
 
         menu.addAction(
+            "이 글자의 폰트 복사 (스포이드)",
+            lambda p=self.page_index, x=pt[0], y=pt[1]: self.eyedropper_requested.emit(p, x, y),
+        )
+        menu.addAction(
+            "이 글자 바로 수정...",
+            lambda p=self.page_index, x=pt[0], y=pt[1]: self.text_replace_requested.emit(p, x, y, x, y),
+        )
+        menu.addSeparator()
+
+        menu.addAction(
             "여기에 메모 추가...",
             lambda p=self.page_index, x=pt[0], y=pt[1]: self.note_requested.emit(p, x, y),
         )
-        box_w = min(220.0, max(100.0, self.page_w_pt - 16.0))
-        box_h = min(54.0, max(32.0, self.page_h_pt - 16.0))
-        bx0 = max(8.0, min(pt[0], self.page_w_pt - box_w - 8.0))
-        by0 = max(8.0, min(pt[1], self.page_h_pt - box_h - 8.0))
+        box_w = min(200.0, max(96.0, self.page_w_pt - 16.0))
+        box_h = min(36.0, max(24.0, self.page_h_pt - 16.0))
+        bx0 = max(6.0, min(pt[0], self.page_w_pt - box_w - 6.0))
+        by0 = max(6.0, min(pt[1], self.page_h_pt - box_h - 6.0))
         menu.addAction(
             "여기에 텍스트 상자 추가...",
             lambda p=self.page_index, r=(bx0, by0, bx0 + box_w, by0 + box_h): self.freetext_requested.emit(p, *r),
+        )
+        menu.addAction(
+            "여기에 이미지/서명 추가...",
+            lambda p=self.page_index, x=pt[0], y=pt[1]: self.image_place_requested.emit(p, x, y, x, y),
         )
         menu.addSeparator()
         menu.addAction(
@@ -564,8 +1057,13 @@ class _PdfPageWidget(QWidget):
             for x0, y0, x1, y1 in self._selected_word_rects:
                 painter.drawRect(QRectF(x0 * s, y0 * s, (x1 - x0) * s, (y1 - y0) * s))
 
-        # Active drag rubber band
-        if self._dragging and self._drag_start_pt and self._drag_end_pt:
+        # Active rubber band for markup/insert tools
+        if (
+            self._dragging
+            and self._interaction_mode in ("select_text", "rubber")
+            and self._drag_start_pt
+            and self._drag_end_pt
+        ):
             x0, y0 = self._drag_start_pt
             x1, y1 = self._drag_end_pt
             rx0, rx1 = min(x0, x1) * s, max(x0, x1) * s
@@ -575,11 +1073,36 @@ class _PdfPageWidget(QWidget):
                 border, fill = QColor("#CA8A04"), QColor(250, 204, 21, 90)
             elif tool == "strikeout":
                 border, fill = QColor("#DC2626"), QColor(239, 68, 68, 55)
+            elif tool == "text_replace":
+                border, fill = QColor("#0D9488"), QColor(20, 184, 166, 45)
+            elif tool == "image_stamp":
+                border, fill = QColor("#7C3AED"), QColor(139, 92, 246, 40)
             else:
                 border, fill = QColor("#2563EB"), QColor(59, 130, 246, 55)
             painter.setPen(QPen(border, 1.4, Qt.PenStyle.DashLine))
             painter.setBrush(fill)
             painter.drawRect(QRectF(rx0, ry0, max(2.0, rx1 - rx0), max(2.0, ry1 - ry0)))
+
+        # Selected movable annotation outline + 8 resize handles
+        if self._selected_annot_xref >= 0 and self._selected_annot_rect_pt is not None:
+            sx0, sy0, sx1, sy1 = self._selected_annot_rect_pt
+            sel_rect = QRectF(sx0 * s, sy0 * s, (sx1 - sx0) * s, (sy1 - sy0) * s)
+            painter.setPen(QPen(QColor("#2563EB"), 1.5))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(sel_rect)
+            if self._selected_annot_type in _RESIZABLE_ANNOT_TYPES:
+                painter.setPen(QPen(QColor("#2563EB"), 1.2))
+                painter.setBrush(QColor("#FFFFFF"))
+                hs = 3.5
+                for hx, hy in self._handle_centers(self._selected_annot_rect_pt).values():
+                    painter.drawRect(QRectF(hx * s - hs, hy * s - hs, hs * 2.0, hs * 2.0))
+
+        # Dashed live preview during move/resize
+        if self._dragging and self._interaction_mode in ("move_annot", "resize_annot") and self._preview_rect_pt is not None:
+            px0, py0, px1, py1 = self._preview_rect_pt
+            painter.setPen(QPen(QColor("#2563EB"), 1.5, Qt.PenStyle.DashLine))
+            painter.setBrush(QColor(59, 130, 246, 35))
+            painter.drawRect(QRectF(px0 * s, py0 * s, (px1 - px0) * s, (py1 - py0) * s))
 
         # Crisp paper border
         painter.setPen(QPen(QColor(0, 0, 0, 38), 1.0))
@@ -632,6 +1155,9 @@ class PdfTab(QWidget):
         self._current_tool: str = "select"
         self._current_page: int = 0
         self._page_widgets: list[_PdfPageWidget] = []
+        self._picked_style: Optional[PdfTextStyle] = None
+        self._selected_annot: Optional[tuple[int, int]] = None  # (page_index, xref)
+        self._pending_image: Optional[tuple[bytes, int, int, str]] = None  # (bytes, px_w, px_h, filename)
 
         self._search_matches: list[tuple[int, tuple[float, float, float, float]]] = []
         self._search_index: int = -1
@@ -666,6 +1192,33 @@ class PdfTab(QWidget):
         sc_copy.setContext(ctx)
         sc_copy.activated.connect(self._handle_shortcut_copy)
 
+        for seq in ("Delete", "Backspace"):
+            sc_del = QShortcut(QKeySequence(seq), self)
+            sc_del.setContext(ctx)
+            sc_del.activated.connect(self._handle_shortcut_delete)
+
+        for seq, dx, dy in (
+            ("Left", -1.0, 0.0),
+            ("Right", 1.0, 0.0),
+            ("Up", 0.0, -1.0),
+            ("Down", 0.0, 1.0),
+            ("Shift+Left", -10.0, 0.0),
+            ("Shift+Right", 10.0, 0.0),
+            ("Shift+Up", 0.0, -10.0),
+            ("Shift+Down", 0.0, 10.0),
+        ):
+            sc_arr = QShortcut(QKeySequence(seq), self)
+            sc_arr.setContext(ctx)
+            sc_arr.activated.connect(lambda _dx=dx, _dy=dy: self._handle_shortcut_nudge(_dx, _dy))
+
+        sc_esc = QShortcut(QKeySequence("Escape"), self)
+        sc_esc.setContext(ctx)
+        sc_esc.activated.connect(self._handle_shortcut_escape)
+
+    def _is_text_input_focused(self) -> bool:
+        fw = QApplication.focusWidget()
+        return fw is self.find_input or fw is self.page_spin or isinstance(fw, (QLineEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox))
+
     def _handle_shortcut_undo(self) -> None:
         fw = QApplication.focusWidget()
         if fw is self.find_input:
@@ -692,6 +1245,24 @@ class PdfTab(QWidget):
         if self.page_spin.hasFocus():
             return
         self.copy()
+
+    def _handle_shortcut_delete(self) -> None:
+        if self._is_text_input_focused():
+            return
+        self.delete_selected_annot()
+
+    def _handle_shortcut_nudge(self, dx: float, dy: float) -> None:
+        if self._is_text_input_focused():
+            return
+        self.nudge_selected_annot(dx, dy)
+
+    def _handle_shortcut_escape(self) -> None:
+        if self._is_text_input_focused():
+            return
+        self._pending_image = None
+        self._clear_selected_annot()
+        if self._current_tool != "select":
+            self.set_active_tool("select")
 
     # ------------------------------------------------------------------
     # Tab Protocol Compatibility Helpers
@@ -829,8 +1400,8 @@ class PdfTab(QWidget):
         self.toolbar = QFrame()
         self.toolbar.setObjectName("PdfToolbar")
         tb = QHBoxLayout(self.toolbar)
-        tb.setContentsMargins(8, 4, 8, 4)
-        tb.setSpacing(4)
+        tb.setContentsMargins(6, 4, 6, 4)
+        tb.setSpacing(2)
 
         self.btn_prev_page = QToolButton()
         self.btn_prev_page.setObjectName("PdfActionBtn")
@@ -844,7 +1415,7 @@ class PdfTab(QWidget):
         self.page_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.page_spin.setMinimum(1)
         self.page_spin.setMaximum(1)
-        self.page_spin.setFixedWidth(44)
+        self.page_spin.setFixedWidth(40)
         self.page_spin.valueChanged.connect(lambda v: self.jump_to_page(v - 1))
 
         self.page_total_label = QLabel("/ 0")
@@ -868,13 +1439,16 @@ class PdfTab(QWidget):
         self._tool_buttons: dict[str, tuple[QToolButton, str]] = {}
 
         tool_defs = [
-            ("select", "선택", "pointer", "텍스트 선택 및 주석 더블클릭 편집"),
+            ("select", "선택", "pointer", "텍스트 선택, 텍스트 상자/이미지 이동·크기 조절 (더블클릭 편집, Delete 삭제)"),
             ("highlight", "형광펜", "highlighter", "드래그한 영역에 형광펜 주석 추가"),
             ("underline", "밑줄", "underline", "드래그한 영역에 밑줄 주석 추가"),
             ("strikeout", "취소선", "strikethrough", "드래그한 영역에 취소선 주석 추가"),
             ("note", "메모", "sticky_note", "클릭한 위치에 메모(스티키 노트) 추가"),
-            ("freetext", "텍스트", "text_box", "클릭/드래그 영역에 자유 텍스트 상자 추가"),
-            ("delete", "지우개", "eraser", "클릭한 주석 삭제"),
+            ("freetext", "텍스트", "text_box", "클릭/드래그 영역에 문서 폰트 자동 맞춤 텍스트 상자 추가"),
+            ("text_replace", "글자수정", "text_replace", "기존 PDF 글자를 클릭/드래그하여 동일 폰트로 바로 교체"),
+            ("eyedropper", "스포이드", "eyedropper", "PDF 글자를 클릭하여 폰트·크기·색상 복사"),
+            ("image_stamp", "이미지", "stamp", "서명/도장/이미지(PNG·JPG)를 PDF에 삽입 (이동·크기 조절 가능)"),
+            ("delete", "지우개", "eraser", "클릭한 주석 또는 이미지 삭제"),
         ]
         for key, text, icon_name, tip in tool_defs:
             btn = QToolButton()
@@ -883,8 +1457,11 @@ class PdfTab(QWidget):
             btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             btn.setText(text)
             btn.setToolTip(tip)
-            btn.setIconSize(QSize(14, 14))
-            btn.clicked.connect(lambda _chk=False, k=key: self.set_active_tool(k))
+            btn.setIconSize(QSize(13, 13))
+            if key == "image_stamp":
+                btn.clicked.connect(self._on_image_tool_clicked)
+            else:
+                btn.clicked.connect(lambda _chk=False, k=key: self.set_active_tool(k))
             self.tool_group.addButton(btn)
             self._tool_buttons[key] = (btn, icon_name)
             tb.addWidget(btn)
@@ -1043,18 +1620,73 @@ class PdfTab(QWidget):
         btn = self._tool_buttons[tool][0]
         if not btn.isChecked():
             btn.setChecked(True)
+        if tool != "select":
+            self._clear_selected_annot()
         for pw in self._page_widgets:
             pw._update_cursor_for_tool(tool)
         labels = {
-            "select": "텍스트 선택 모드 (주석 더블클릭으로 편집)",
+            "select": "선택 모드 (상자·이미지 클릭 후 드래그 이동 · 모서리 크기 조절 · 방향키 미세 이동 · Delete 삭제)",
             "highlight": "형광펜 모드 (드래그하여 강조)",
             "underline": "밑줄 모드 (드래그하여 밑줄)",
             "strikeout": "취소선 모드 (드래그하여 취소선)",
             "note": "메모 모드 (원하는 위치를 클릭하여 메모 추가)",
-            "freetext": "텍스트 상자 모드 (클릭 또는 드래그하여 글자 입력)",
-            "delete": "주석 지우개 모드 (삭제할 주석을 클릭)",
+            "freetext": "텍스트 상자 모드 (클릭/드래그 시 주변 문서 폰트를 자동으로 맞춤)",
+            "text_replace": "기존 글자 수정 모드 (바꿀 PDF 글자를 클릭하거나 드래그하세요)",
+            "eyedropper": "폰트 스포이드 모드 (복사할 PDF 글자를 클릭하세요)",
+            "image_stamp": "이미지/서명 배치 모드 (원하는 위치를 클릭하거나 드래그하여 삽입, Esc 취소)",
+            "delete": "주석 지우개 모드 (삭제할 주석 또는 이미지를 클릭)",
         }
         self.status_message.emit(f"PDF 도구: {labels.get(tool, tool)}")
+
+    def _on_image_tool_clicked(self) -> None:
+        prev_tool = self._current_tool if self._current_tool != "image_stamp" else "select"
+        if not self._prompt_pick_pending_image():
+            self.set_active_tool(prev_tool)
+            return
+        self.set_active_tool("image_stamp")
+
+    def _prompt_pick_pending_image(self) -> bool:
+        start_dir = self.effective_base_dir() or str(Path.home())
+        path_str, _ = QFileDialog.getOpenFileName(
+            self,
+            "삽입할 이미지 / 서명 / 도장 파일 선택",
+            start_dir,
+            "이미지 파일 (*.png *.jpg *.jpeg *.bmp *.webp);;모든 파일 (*.*)",
+        )
+        if not path_str:
+            return False
+        try:
+            raw_bytes, px_w, px_h, label = self._load_image_bytes(path_str)
+        except Exception as exc:
+            QMessageBox.warning(self, "이미지 열기 오류", str(exc))
+            return False
+        self._pending_image = (raw_bytes, px_w, px_h, label)
+        self.status_message.emit(
+            f"이미지 준비 완료: '{label}' ({px_w}×{px_h}px) — PDF에서 삽입할 위치를 클릭하거나 드래그하세요."
+        )
+        return True
+
+    @staticmethod
+    def _load_image_bytes(image_source: str | Path | bytes, label: str = "image.png") -> tuple[bytes, int, int, str]:
+        if isinstance(image_source, (str, Path)):
+            p = Path(image_source).resolve()
+            if not p.is_file():
+                raise RuntimeError(f"이미지 파일을 찾을 수 없습니다: {p}")
+            raw = p.read_bytes()
+            label = p.name
+        else:
+            raw = bytes(image_source)
+        img = QImage.fromData(raw)
+        if img.isNull() or img.width() <= 0 or img.height() <= 0:
+            raise RuntimeError("유효하지 않은 이미지 데이터입니다.")
+        # Preserve PNG bytes directly; convert other formats (BMP/WebP/etc.) to PNG preserving alpha
+        if not raw.startswith(b"\x89PNG\r\n\x1a\n") and not raw.startswith(b"\xff\xd8\xff"):
+            buf = QBuffer()
+            buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            if not img.save(buf, "PNG"):
+                raise RuntimeError("이미지를 PNG 형식으로 변환하지 못했습니다.")
+            raw = bytes(buf.data())
+        return raw, int(img.width()), int(img.height()), label
 
     def active_tool(self) -> str:
         return self._current_tool
@@ -1083,6 +1715,9 @@ class PdfTab(QWidget):
         self._redo_stack.clear()
         self._search_matches.clear()
         self._search_index = -1
+        self._picked_style = None
+        self._selected_annot = None
+        self._pending_image = None
         self._current_page = 0
         self.set_dirty(False)
         self.refresh_disk_signature()
@@ -1191,6 +1826,7 @@ class PdfTab(QWidget):
         if self._doc is not None:
             self._doc.close()
         self._doc = new_doc
+        self._clear_selected_annot()
         new_len = len(new_doc)
         if new_len != prev_len:
             self._rebuild_page_widgets()
@@ -1231,6 +1867,39 @@ class PdfTab(QWidget):
         if self._doc is None or not (0 <= page_index < len(self._doc)):
             return None
         return self._doc[page_index]
+
+    def _clear_selected_annot(self) -> None:
+        self._selected_annot = None
+        for pw in self._page_widgets:
+            pw.clear_annot_selection()
+
+    def _set_selected_annot(self, page_index: int, xref: int) -> None:
+        if xref < 0:
+            self._clear_selected_annot()
+            return
+        page = self._get_page(page_index)
+        if page is None:
+            self._clear_selected_annot()
+            return
+        target = next((a for a in page.annots() if int(a.xref) == int(xref)), None)
+        if target is None:
+            self._clear_selected_annot()
+            return
+        vr = annot_visual_rect(page, target)
+        r_tuple = (float(vr.x0), float(vr.y0), float(vr.x1), float(vr.y1))
+        tname = _annot_type_name(target)
+        self._selected_annot = (int(page_index), int(xref))
+        for pw in self._page_widgets:
+            if pw.page_index == page_index:
+                pw.set_selected_annot(int(xref), r_tuple, tname)
+            else:
+                pw.clear_annot_selection()
+
+    def _on_canvas_annot_selected(self, page_index: int, xref: int) -> None:
+        if xref < 0:
+            self._clear_selected_annot()
+            return
+        self._set_selected_annot(page_index, xref)
 
     def page_count(self) -> int:
         return len(self._doc) if self._doc is not None else 0
@@ -1304,6 +1973,11 @@ class PdfTab(QWidget):
             pw.freetext_requested.connect(self._on_freetext_requested)
             pw.delete_annot_requested.connect(self.delete_annot_at)
             pw.annot_edit_requested.connect(self._on_annot_edit_requested)
+            pw.annot_rect_changed.connect(self._on_annot_rect_changed)
+            pw.annot_selected.connect(self._on_canvas_annot_selected)
+            pw.eyedropper_requested.connect(self._on_eyedropper_requested)
+            pw.text_replace_requested.connect(self._on_text_replace_requested)
+            pw.image_place_requested.connect(self._on_image_place_requested)
             pw.page_rotate_requested.connect(self.rotate_page)
             pw.page_delete_requested.connect(self.delete_page)
             pw.zoom_delta_requested.connect(self.zoom_step_requested)
@@ -1444,72 +2118,210 @@ class PdfTab(QWidget):
         self.add_note_on_page(page_index, x_pt, y_pt, text)
         self.status_message.emit("PDF 메모를 추가했습니다.")
 
+    def _create_freetext_internal(
+        self,
+        page_index: int,
+        rect_vis: tuple[float, float, float, float] | pymupdf.Rect,
+        text: str,
+        style: PdfTextStyle,
+    ) -> tuple[int, FontMatchResult]:
+        """Insert a FreeText annotation with custom-font /AP/N without pushing undo."""
+        assert self._doc is not None
+        page = self._get_page(page_index)
+        assert page is not None
+        st = style.normalized()
+        vr = pymupdf.Rect(rect_vis)
+        pw, ph = float(page.rect.width), float(page.rect.height)
+        x0 = max(0.0, min(vr.x0, pw - 16.0))
+        y0 = max(0.0, min(vr.y0, ph - 12.0))
+        x1 = max(x0 + 24.0, min(vr.x1, pw))
+        y1 = max(y0 + 16.0, min(vr.y1, ph))
+        r_vis = pymupdf.Rect(x0, y0, x1, y1)
+
+        font_match = resolve_font_for_style(st, doc=self._doc, page=page, sample_text=text)
+        r_unrot = visual_to_unrot_rect(page, r_vis)
+        rgb = hex_to_rgb01(st.text_color_hex)
+        fill_col = (
+            (1.0, 1.0, 1.0)
+            if st.bg_mode == "white"
+            else (hex_to_rgb01("#FFFCE0") if st.bg_mode == "note" else (hex_to_rgb01(st.bg_color_hex) if st.bg_mode == "custom" else None))
+        )
+        border_col = hex_to_rgb01(st.border_color_hex) if st.border else None
+        align_idx = {"left": 0, "center": 1, "right": 2}.get(st.align, 0)
+
+        try:
+            annot = page.add_freetext_annot(
+                r_unrot,
+                text,
+                fontsize=float(st.fontsize),
+                text_color=rgb,
+                fill_color=fill_col,
+                border_color=border_col,
+                border_width=1.0 if st.border else 0.0,
+                align=align_idx,
+            )
+        except Exception:
+            annot = page.add_freetext_annot(
+                r_unrot,
+                text,
+                fontsize=float(st.fontsize),
+                fontname="korea",
+                text_color=rgb,
+                fill_color=fill_col,
+                align=align_idx,
+            )
+        annot.set_info(content=text, subject=st.to_subject(kind="freetext"))
+        annot.update()
+        axref = int(annot.xref)
+
+        ap_doc = build_freetext_ap_doc(r_vis.width, r_vis.height, text, st, font_match)
+        try:
+            attach_visual_doc_as_annot_ap(self._doc, page_index, axref, ap_doc)
+        finally:
+            ap_doc.close()
+
+        return axref, font_match
+
+    @staticmethod
+    def _estimate_freetext_height(rect_h: float, text: str, fontsize: float, pad_bg: bool) -> float:
+        lines = max(1, len(text.splitlines()))
+        min_h = lines * float(fontsize) * 1.45 + (10.0 if pad_bg else 6.0)
+        return max(float(rect_h), min_h)
+
+    def pick_style_at(self, page_index: int, x_pt: float, y_pt: float) -> Optional[PdfTextStyle]:
+        """Sample font family, size, bold, italic, and color from PDF text near (x_pt, y_pt)."""
+        page = self._get_page(page_index)
+        if page is None:
+            return None
+        style = extract_span_style_near_point(page, (x_pt, y_pt), max_dist=180.0)
+        if style is not None:
+            self._picked_style = style
+        return style
+
+    def _on_eyedropper_requested(self, page_index: int, x_pt: float, y_pt: float) -> None:
+        style = self.pick_style_at(page_index, x_pt, y_pt)
+        if style is None:
+            self.status_message.emit("클릭한 위치 주변에서 복사할 PDF 텍스트를 찾지 못했습니다.")
+            return
+        page = self._get_page(page_index)
+        match = resolve_font_for_style(style, doc=self._doc, page=page)
+        flags_txt = "".join(
+            [(" 굵게" if style.bold else ""), (" 기울임" if style.italic else "")]
+        )
+        self.set_active_tool("freetext")
+        self.status_message.emit(
+            f"폰트 복사됨: {style.font_family} {style.fontsize:g}pt{flags_txt} {style.text_color_hex} · {match.note}"
+        )
+
     def add_freetext_on_page(
         self,
         page_index: int,
         rect: tuple[float, float, float, float] | pymupdf.Rect,
         text: str,
-        fontsize: int = 12,
+        fontsize: float = 12,
         text_color_hex: str = "#1D4ED8",
         fill_bg: bool = True,
+        *,
+        style: Optional[PdfTextStyle] = None,
+        auto_match_font: bool = False,
     ) -> int:
         page = self._get_page(page_index)
         clean = (text or "").strip()
         if page is None or not clean:
             return 0
-        pdf_rect = rect if isinstance(rect, pymupdf.Rect) else pymupdf.Rect(*rect)
-        self._push_undo_snapshot()
-        page = self._get_page(page_index)
-        assert page is not None
+        pdf_rect = pymupdf.Rect(rect)
 
-        rgb = _hex_to_rgb01(text_color_hex)
-        fill_col = (1.0, 0.99, 0.88) if fill_bg else None
-        border_col = (0.82, 0.72, 0.30) if fill_bg else None
-        escaped_html = html.escape(clean).replace("\n", "<br>")
-        style = (
-            f"font-family: sans-serif; font-size: {fontsize}pt; "
-            f"color: {text_color_hex}; text-align: left;"
-        )
-        try:
-            annot = page.add_freetext_annot(
-                pdf_rect,
-                escaped_html,
+        if style is not None:
+            use_style = style.normalized()
+        elif auto_match_font:
+            detected = extract_span_style_near_point(page, (pdf_rect.x0, pdf_rect.y0), max_dist=160.0)
+            if detected is not None:
+                use_style = detected
+            else:
+                use_style = PdfTextStyle(
+                    fontsize=float(fontsize),
+                    text_color_hex=text_color_hex,
+                    bg_mode="note" if fill_bg else "transparent",
+                    border=fill_bg,
+                ).normalized()
+        else:
+            use_style = PdfTextStyle(
                 fontsize=float(fontsize),
-                text_color=rgb,
-                fill_color=fill_col,
-                border_color=border_col,
-                border_width=1.0 if fill_bg else 0.0,
-                richtext=True,
-                style=style,
-            )
-        except Exception:
-            annot = page.add_freetext_annot(
-                pdf_rect,
-                clean,
-                fontsize=float(fontsize),
-                fontname="korea",
-                text_color=rgb,
-                fill_color=fill_col,
-            )
-        annot.set_info(content=clean)
-        annot.update()
+                text_color_hex=text_color_hex,
+                bg_mode="note" if fill_bg else "transparent",
+                border=fill_bg,
+            ).normalized()
+
+        self._push_undo_snapshot()
+        pad_bg = use_style.bg_mode != "transparent" or use_style.border
+        target_h = self._estimate_freetext_height(pdf_rect.height, clean, use_style.fontsize, pad_bg)
+        r_vis = (pdf_rect.x0, pdf_rect.y0, pdf_rect.x1, pdf_rect.y0 + target_h)
+        axref, _match = self._create_freetext_internal(page_index, r_vis, clean, use_style)
+        self._set_selected_annot(page_index, axref)
         self.set_dirty(True)
         self._refresh_single_page(page_index)
-        return int(annot.xref)
+        return axref
 
     def _on_freetext_requested(
         self, page_index: int, x0: float, y0: float, x1: float, y1: float
     ) -> None:
-        dlg = _PdfFreeTextDialog(parent=self)
+        page = self._get_page(page_index)
+        if page is None:
+            return
+        if self._picked_style is not None:
+            init_style = self._picked_style
+        else:
+            detected = extract_span_style_near_point(page, (x0, y0), max_dist=160.0)
+            init_style = detected if detected is not None else PdfTextStyle(
+                fontsize=12.0, text_color_hex="#1D4ED8", bg_mode="note", border=True
+            )
+        fmatch = resolve_font_for_style(init_style, doc=self._doc, page=page)
+        dlg = _PdfFreeTextDialog(
+            initial_style=init_style,
+            font_match=fmatch,
+            title="PDF 텍스트 상자 추가",
+            parent=self,
+        )
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        text, fsize, color_hex, fill_bg = dlg.values()
+        text, style, _redact = dlg.values()
         if not text:
             return
-        self.add_freetext_on_page(
-            page_index, (x0, y0, x1, y1), text, fontsize=fsize, text_color_hex=color_hex, fill_bg=fill_bg
-        )
-        self.status_message.emit("PDF 텍스트 상자를 추가했습니다.")
+        self.add_freetext_on_page(page_index, (x0, y0, x1, y1), text, style=style)
+        self.set_active_tool("select")
+        self.status_message.emit("PDF 텍스트 상자를 추가했습니다. (드래그로 이동 · 모서리로 크기 조절 가능)")
+
+    def edit_freetext_annot(
+        self,
+        page_index: int,
+        xref: int,
+        new_text: str,
+        style: PdfTextStyle,
+    ) -> int:
+        """Replace text and styling of an existing FreeText annotation as a single undo step."""
+        page = self._get_page(page_index)
+        clean = (new_text or "").strip()
+        if page is None or not clean:
+            return 0
+        target = next((a for a in page.annots() if int(a.xref) == int(xref)), None)
+        if target is None or _annot_type_name(target) != "FreeText":
+            return 0
+        old_vis = annot_visual_rect(page, target)
+        self._push_undo_snapshot()
+        p2 = self._get_page(page_index)
+        t2 = next((a for a in p2.annots() if int(a.xref) == int(xref)), None) if p2 else None
+        if p2 is None or t2 is None:
+            return 0
+        p2.delete_annot(t2)
+        st = style.normalized()
+        pad_bg = st.bg_mode != "transparent" or st.border
+        target_h = self._estimate_freetext_height(old_vis.height, clean, st.fontsize, pad_bg)
+        new_vis = (old_vis.x0, old_vis.y0, max(old_vis.x1, old_vis.x0 + 48.0), old_vis.y0 + target_h)
+        new_xref, _match = self._create_freetext_internal(page_index, new_vis, clean, st)
+        self._set_selected_annot(page_index, new_xref)
+        self.set_dirty(True)
+        self._refresh_single_page(page_index)
+        return new_xref
 
     def _on_annot_edit_requested(self, page_index: int, xref: int) -> None:
         page = self._get_page(page_index)
@@ -1518,7 +2330,7 @@ class PdfTab(QWidget):
         target = next((a for a in page.annots() if int(a.xref) == int(xref)), None)
         if target is None:
             return
-        tname = target.type[1] if isinstance(target.type, (tuple, list)) and len(target.type) > 1 else ""
+        tname = _annot_type_name(target)
         cur_txt = str((target.info or {}).get("content") or "")
         if tname == "Text":
             new_txt, ok = QInputDialog.getMultiLineText(
@@ -1536,53 +2348,271 @@ class PdfTab(QWidget):
                 self._refresh_single_page(page_index)
                 self.status_message.emit("PDF 메모를 수정했습니다.")
         elif tname == "FreeText":
-            rect = pymupdf.Rect(target.rect)
-            dlg = _PdfFreeTextDialog(initial_text=cur_txt, title="PDF 텍스트 상자 수정", parent=self)
+            subj = str((target.info or {}).get("subject") or "")
+            init_style = PdfTextStyle.from_subject(subj) or PdfTextStyle(
+                fontsize=12.0, text_color_hex="#1D4ED8", bg_mode="note", border=True
+            )
+            fmatch = resolve_font_for_style(init_style, doc=self._doc, page=page, sample_text=cur_txt)
+            dlg = _PdfFreeTextDialog(
+                initial_text=cur_txt,
+                initial_style=init_style,
+                font_match=fmatch,
+                title="PDF 텍스트 상자 수정",
+                parent=self,
+            )
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 return
-            new_txt, fsize, color_hex, fill_bg = dlg.values()
+            new_txt, new_style, _redact = dlg.values()
             if not new_txt:
                 return
-            self._push_undo_snapshot()
-            p2 = self._get_page(page_index)
-            t2 = next((a for a in p2.annots() if int(a.xref) == int(xref)), None) if p2 else None
-            if p2 is not None and t2 is not None:
-                p2.delete_annot(t2)
-                # Direct insert without extra undo entry (already pushed above)
-                rgb = _hex_to_rgb01(color_hex)
-                fill_col = (1.0, 0.99, 0.88) if fill_bg else None
-                border_col = (0.82, 0.72, 0.30) if fill_bg else None
-                escaped_html = html.escape(new_txt).replace("\n", "<br>")
-                style = (
-                    f"font-family: sans-serif; font-size: {fsize}pt; "
-                    f"color: {color_hex}; text-align: left;"
-                )
+            self.edit_freetext_annot(page_index, xref, new_txt, new_style)
+            self.status_message.emit("PDF 텍스트 상자를 수정했습니다.")
+
+    def move_or_resize_annot(
+        self,
+        page_index: int,
+        xref: int,
+        new_rect_vis: tuple[float, float, float, float] | pymupdf.Rect,
+    ) -> bool:
+        """Move or resize a FreeText, Stamp, or Text annotation using visual coordinates."""
+        page = self._get_page(page_index)
+        if page is None:
+            return False
+        target = next((a for a in page.annots() if int(a.xref) == int(xref)), None)
+        if target is None:
+            return False
+        tname = _annot_type_name(target)
+        if tname not in _MOVABLE_ANNOT_TYPES:
+            return False
+
+        old_vis = annot_visual_rect(page, target)
+        nr = pymupdf.Rect(new_rect_vis)
+        pw, ph = float(page.rect.width), float(page.rect.height)
+        nw = max(12.0, min(pw, float(nr.width)))
+        nh = max(12.0, min(ph, float(nr.height)))
+        nx0 = max(0.0, min(pw - nw, float(nr.x0)))
+        ny0 = max(0.0, min(ph - nh, float(nr.y0)))
+        clamped_vis = pymupdf.Rect(nx0, ny0, nx0 + nw, ny0 + nh)
+
+        size_changed = abs(clamped_vis.width - old_vis.width) > 0.5 or abs(clamped_vis.height - old_vis.height) > 0.5
+        subj = str((target.info or {}).get("subject") or "")
+        content = str((target.info or {}).get("content") or "").strip()
+
+        self._push_undo_snapshot()
+        p2 = self._get_page(page_index)
+        t2 = next((a for a in p2.annots() if int(a.xref) == int(xref)), None) if p2 else None
+        if p2 is None or t2 is None:
+            return False
+
+        t2.set_rect(visual_to_unrot_rect(p2, clamped_vis))
+        if tname == "Text":
+            t2.update()
+        elif tname == "FreeText" and size_changed and content:
+            style = PdfTextStyle.from_subject(subj)
+            if style is not None:
+                fmatch = resolve_font_for_style(style, doc=self._doc, page=p2, sample_text=content)
+                ap_doc = build_freetext_ap_doc(clamped_vis.width, clamped_vis.height, content, style, fmatch)
                 try:
-                    na = p2.add_freetext_annot(
-                        rect,
-                        escaped_html,
-                        fontsize=float(fsize),
-                        text_color=rgb,
-                        fill_color=fill_col,
-                        border_color=border_col,
-                        border_width=1.0 if fill_bg else 0.0,
-                        richtext=True,
-                        style=style,
-                    )
-                except Exception:
-                    na = p2.add_freetext_annot(
-                        rect,
-                        new_txt,
-                        fontsize=float(fsize),
-                        fontname="korea",
-                        text_color=rgb,
-                        fill_color=fill_col,
-                    )
-                na.set_info(content=new_txt)
-                na.update()
-                self.set_dirty(True)
-                self._refresh_single_page(page_index)
-                self.status_message.emit("PDF 텍스트 상자를 수정했습니다.")
+                    attach_visual_doc_as_annot_ap(self._doc, page_index, int(t2.xref), ap_doc)
+                finally:
+                    ap_doc.close()
+        # Note: for Stamp and move-only FreeText, omitting t2.update() preserves the custom /AP/N Form XObject!
+
+        self._set_selected_annot(page_index, int(xref))
+        self.set_dirty(True)
+        self._refresh_single_page(page_index)
+        return True
+
+    def _on_annot_rect_changed(
+        self, page_index: int, xref: int, x0: float, y0: float, x1: float, y1: float
+    ) -> None:
+        if self.move_or_resize_annot(page_index, xref, (x0, y0, x1, y1)):
+            self.status_message.emit("위치/크기를 변경했습니다. (Ctrl+Z로 실행 취소 가능)")
+
+    def nudge_selected_annot(self, dx_pt: float, dy_pt: float) -> bool:
+        if self._selected_annot is None:
+            return False
+        page_index, xref = self._selected_annot
+        page = self._get_page(page_index)
+        if page is None:
+            return False
+        target = next((a for a in page.annots() if int(a.xref) == int(xref)), None)
+        if target is None:
+            self._clear_selected_annot()
+            return False
+        vr = annot_visual_rect(page, target)
+        return self.move_or_resize_annot(
+            page_index, xref, (vr.x0 + dx_pt, vr.y0 + dy_pt, vr.x1 + dx_pt, vr.y1 + dy_pt)
+        )
+
+    def delete_selected_annot(self) -> bool:
+        if self._selected_annot is None:
+            return False
+        page_index, xref = self._selected_annot
+        return self.delete_annot_by_xref(page_index, xref)
+
+    def replace_pdf_text_in_rect(
+        self,
+        page_index: int,
+        target_rect_vis: tuple[float, float, float, float] | pymupdf.Rect,
+        new_text: str,
+        style: PdfTextStyle,
+        *,
+        redact_original: bool = True,
+        redact_bg_hex: Optional[str] = None,
+    ) -> int:
+        """Erase existing PDF text via text-only redaction (keeping borders/images) and insert matched FreeText."""
+        page = self._get_page(page_index)
+        clean = (new_text or "").strip()
+        if page is None or not clean:
+            return 0
+        tr = pymupdf.Rect(target_rect_vis)
+        bg_hex = redact_bg_hex or sample_page_bg_color(page, (tr.x0, tr.y0, tr.x1, tr.y1))
+
+        self._push_undo_snapshot()
+        p2 = self._get_page(page_index)
+        assert p2 is not None
+
+        if redact_original:
+            pad_y = 0.25 if tr.height > 8.0 else 0.0
+            redact_vis = pymupdf.Rect(tr.x0, tr.y0 + pad_y, tr.x1, max(tr.y0 + pad_y + 1.0, tr.y1 - pad_y))
+            p2.add_redact_annot(visual_to_unrot_rect(p2, redact_vis), fill=hex_to_rgb01(bg_hex))
+            p2.apply_redactions(
+                images=pymupdf.PDF_REDACT_IMAGE_NONE,
+                graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+            )
+
+        st = style.normalized()
+        longest_line = max((len(line) for line in clean.splitlines()), default=1)
+        est_w = max(tr.width + 6.0, longest_line * st.fontsize * 0.65 + 12.0)
+        pad_bg = st.bg_mode != "transparent" or st.border
+        est_h = self._estimate_freetext_height(tr.height + 2.0, clean, st.fontsize, pad_bg)
+        pw = float(p2.rect.width)
+        new_x0 = max(0.0, tr.x0 - 1.0)
+        new_x1 = min(pw, new_x0 + est_w)
+        new_y0 = max(0.0, tr.y0 - 1.0)
+        new_vis = (new_x0, new_y0, max(new_x0 + 24.0, new_x1), new_y0 + est_h)
+
+        axref, _match = self._create_freetext_internal(page_index, new_vis, clean, st)
+        self._set_selected_annot(page_index, axref)
+        self.set_dirty(True)
+        self._refresh_single_page(page_index)
+        return axref
+
+    def _on_text_replace_requested(
+        self, page_index: int, x0: float, y0: float, x1: float, y1: float
+    ) -> None:
+        page = self._get_page(page_index)
+        if page is None:
+            return
+        query = (x0, y0) if (abs(x1 - x0) < 4.0 and abs(y1 - y0) < 4.0) else (x0, y0, x1, y1)
+        found = extract_text_target_at(page, query)
+        if found is None:
+            self.status_message.emit("선택한 영역에서 수정할 PDF 텍스트를 찾지 못했습니다.")
+            return
+        bbox_vis, orig_text, style = found
+        bg_hex = sample_page_bg_color(page, bbox_vis)
+        fmatch = resolve_font_for_style(style, doc=self._doc, page=page, sample_text=orig_text)
+        dlg = _PdfFreeTextDialog(
+            initial_text=orig_text,
+            initial_style=style,
+            font_match=fmatch,
+            show_redact_option=True,
+            title="기존 PDF 글자 수정",
+            parent=self,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        new_txt, new_style, redact_orig = dlg.values()
+        if not new_txt:
+            return
+        self.replace_pdf_text_in_rect(
+            page_index,
+            bbox_vis,
+            new_txt,
+            new_style,
+            redact_original=redact_orig,
+            redact_bg_hex=bg_hex,
+        )
+        self.set_active_tool("select")
+        self.status_message.emit("기존 PDF 글자를 교체했습니다. (위치 이동·크기 조절 및 Ctrl+Z 가능)")
+
+    def add_image_stamp_on_page(
+        self,
+        page_index: int,
+        rect_vis: tuple[float, float, float, float] | pymupdf.Rect,
+        image_source: str | Path | bytes,
+        label: str = "image.png",
+    ) -> int:
+        """Insert a PNG/JPG/BMP/WebP image (preserving alpha) as a movable/resizable Stamp annotation."""
+        page = self._get_page(page_index)
+        if page is None:
+            return 0
+        raw_bytes, _px_w, _px_h, resolved_label = self._load_image_bytes(image_source, label=label)
+        vr = pymupdf.Rect(rect_vis)
+        pw, ph = float(page.rect.width), float(page.rect.height)
+        w = max(16.0, min(pw, float(vr.width)))
+        h = max(16.0, min(ph, float(vr.height)))
+        x0 = max(0.0, min(pw - w, float(vr.x0)))
+        y0 = max(0.0, min(ph - h, float(vr.y0)))
+        clamped_vis = pymupdf.Rect(x0, y0, x0 + w, y0 + h)
+
+        self._push_undo_snapshot()
+        p2 = self._get_page(page_index)
+        assert p2 is not None
+        stamp = p2.add_stamp_annot(visual_to_unrot_rect(p2, clamped_vis), stamp=0)
+        stamp.set_info(
+            content=resolved_label,
+            subject=json.dumps({"maru_kind": "image_stamp", "label": resolved_label}, ensure_ascii=False),
+        )
+        stamp.update()
+        # PyMuPDF's add_stamp_annot/update forces the built-in "Approved" aspect ratio (~3.8:1);
+        # restore the exact requested rect before attaching the custom image Form XObject.
+        stamp.set_rect(visual_to_unrot_rect(p2, clamped_vis))
+        sxref = int(stamp.xref)
+
+        ap_doc = build_image_stamp_ap_doc(clamped_vis.width, clamped_vis.height, raw_bytes)
+        try:
+            attach_visual_doc_as_annot_ap(self._doc, page_index, sxref, ap_doc)
+        finally:
+            ap_doc.close()
+
+        self._set_selected_annot(page_index, sxref)
+        self.set_dirty(True)
+        self._refresh_single_page(page_index)
+        return sxref
+
+    def _on_image_place_requested(
+        self, page_index: int, x0: float, y0: float, x1: float, y1: float
+    ) -> None:
+        page = self._get_page(page_index)
+        if page is None:
+            return
+        if self._pending_image is None:
+            if not self._prompt_pick_pending_image():
+                return
+        assert self._pending_image is not None
+        raw_bytes, px_w, px_h, label = self._pending_image
+        pw, ph = float(page.rect.width), float(page.rect.height)
+        if abs(x1 - x0) >= 16.0 and abs(y1 - y0) >= 16.0:
+            rect = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        else:
+            aspect = px_w / max(1.0, float(px_h))
+            max_side = min(140.0, pw * 0.35, ph * 0.35)
+            if aspect >= 1.0:
+                w = max_side
+                h = max(20.0, w / aspect)
+            else:
+                h = max_side
+                w = max(20.0, h * aspect)
+            bx0 = max(4.0, min(x0, pw - w - 4.0))
+            by0 = max(4.0, min(y0, ph - h - 4.0))
+            rect = (bx0, by0, bx0 + w, by0 + h)
+
+        self.add_image_stamp_on_page(page_index, rect, raw_bytes, label=label)
+        self._pending_image = None
+        self.set_active_tool("select")
+        self.status_message.emit(f"'{label}' 이미지를 삽입했습니다. (드래그 이동 · 모서리 크기 조절 · Delete 삭제)")
 
     def delete_annot_at(self, page_index: int, x_pt: float, y_pt: float) -> bool:
         page = self._get_page(page_index)
@@ -1591,8 +2621,8 @@ class PdfTab(QWidget):
         pt = pymupdf.Point(x_pt, y_pt)
         hit = None
         for annot in page.annots():
-            r = annot.rect
-            if pymupdf.Rect(r.x0 - 4, r.y0 - 4, r.x1 + 4, r.y1 + 4).contains(pt):
+            r = annot_visual_rect(page, annot)
+            if pymupdf.Rect(r.x0 - 4.0, r.y0 - 4.0, r.x1 + 4.0, r.y1 + 4.0).contains(pt):
                 hit = annot
         if hit is None:
             return False
@@ -1610,6 +2640,8 @@ class PdfTab(QWidget):
         t2 = next((a for a in p2.annots() if int(a.xref) == int(xref)), None) if p2 else None
         if p2 is not None and t2 is not None:
             p2.delete_annot(t2)
+            if self._selected_annot == (int(page_index), int(xref)):
+                self._clear_selected_annot()
             self.set_dirty(True)
             self._refresh_single_page(page_index)
             self.status_message.emit("PDF 주석을 삭제했습니다.")
@@ -1629,6 +2661,7 @@ class PdfTab(QWidget):
         assert p2 is not None
         new_rot = (int(p2.rotation) + int(delta_deg)) % 360
         p2.set_rotation(new_rot)
+        self._clear_selected_annot()
         self.set_dirty(True)
         self._refresh_single_page(page_index)
         self.status_message.emit(f"{page_index + 1}페이지를 회전했습니다 ({new_rot}°).")
@@ -1645,6 +2678,7 @@ class PdfTab(QWidget):
             return False
         self._push_undo_snapshot()
         self._doc.delete_page(page_index)
+        self._clear_selected_annot()
         self._current_page = min(page_index, len(self._doc) - 1)
         self.set_dirty(True)
         self._rebuild_page_widgets()

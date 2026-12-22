@@ -1417,5 +1417,149 @@ def test_msix_packaging_opc_guard_and_single_pri_config(tmp_path):
     assert "RemoveChild" in bat_text
 
 
+def test_pdf_fonts_parse_span_extract_match_and_ap_rotations(tmp_path):
+    import pymupdf
+    from PySide6.QtCore import QBuffer, QIODevice
+    from PySide6.QtGui import QColor, QImage, QPainter
+
+    from md_editor.pdf_fonts import (
+        PdfTextStyle,
+        annot_visual_rect,
+        attach_visual_doc_as_annot_ap,
+        build_freetext_ap_doc,
+        build_image_stamp_ap_doc,
+        extract_span_style_in_rect,
+        extract_span_style_near_point,
+        extract_text_target_at,
+        parse_pdf_font_name,
+        resolve_font_for_style,
+        sample_page_bg_color,
+        visual_to_unrot_rect,
+    )
+
+    # 1. Font name parsing
+    assert parse_pdf_font_name("BCDGEE+Calibri-Bold") == ("Calibri", True, False, "sans-serif")
+    assert parse_pdf_font_name("Arial-BoldMT") == ("Arial", True, False, "sans-serif")
+    fam, is_b, is_i, gen = parse_pdf_font_name("TimesNewRomanPS-BoldItalicMT")
+    assert fam == "Times New Roman" and is_b is True and is_i is True and gen == "serif"
+    assert parse_pdf_font_name("CourierNewPSMT")[3] == "monospace"
+    assert parse_pdf_font_name("MalgunGothicBold") == ("Malgun Gothic", True, False, "sans-serif")
+
+    # 2. PdfTextStyle JSON subject roundtrip
+    orig_st = PdfTextStyle(
+        raw_pdf_font="ABCDEE+Calibri-Bold",
+        font_family="Calibri",
+        fontsize=13.5,
+        bold=True,
+        italic=True,
+        text_color_hex="#dc2626",
+        bg_mode="custom",
+        bg_color_hex="#eeeeee",
+        border=True,
+        border_color_hex="#334155",
+        align="center",
+        source_note="문서 감지: Calibri 13.5pt",
+    )
+    subj = orig_st.to_subject()
+    restored = PdfTextStyle.from_subject(subj)
+    assert restored == orig_st.normalized()
+    assert PdfTextStyle.from_subject("plain unrelated subject") is None
+
+    # 3. Span extraction & background sampling on white vs shaded cells
+    doc = pymupdf.open()
+    page = doc.new_page(width=420, height=520)
+    page.draw_rect(pymupdf.Rect(40, 40, 380, 90), fill=(0.93, 0.93, 0.93), color=(0.4, 0.4, 0.4), width=1.0)
+    page.insert_text((60, 72), "HEADER CELL", fontsize=15, fontname="hebo", color=(0.11, 0.30, 0.85))
+    page.insert_text((60, 140), "BODY CELL", fontsize=11, fontname="helv", color=(0.07, 0.09, 0.15))
+
+    st_near = extract_span_style_near_point(page, (80, 68))
+    assert st_near is not None
+    assert abs(st_near.fontsize - 15.0) < 0.2
+    assert st_near.bold is True
+    assert st_near.text_color_hex == "#1C4DD9" or st_near.text_color_hex.startswith("#1")
+
+    st_rect = extract_span_style_in_rect(page, (50, 125, 160, 148))
+    assert st_rect is not None and abs(st_rect.fontsize - 11.0) < 0.2
+
+    target = extract_text_target_at(page, (80, 136))
+    assert target is not None
+    _bbox, txt, _tst = target
+    assert "BODY CELL" in txt
+
+    bg_shaded = sample_page_bg_color(page, (55, 55, 165, 80))
+    bg_white = sample_page_bg_color(page, (55, 125, 155, 145))
+    assert bg_shaded.upper() in ("#EDEDED", "#EEEEEE", "#ECECEC")
+    assert bg_white.upper() == "#FFFFFF"
+
+    match = resolve_font_for_style(st_near, doc=doc, page=page, sample_text="HEADER 한글")
+    assert match.family_display
+    doc.close()
+
+    # 4. Build FreeText + Image Stamp AP across all 4 rotations (0, 90, 180, 270) + garbage=3 persistence
+    img = QImage(40, 40, QImage.Format.Format_ARGB32)
+    img.fill(QColor(0, 0, 0, 0))
+    qp = QPainter(img)
+    qp.setBrush(QColor(220, 38, 38, 255))
+    qp.drawEllipse(6, 6, 28, 28)
+    qp.end()
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "PNG")
+    png_bytes = bytes(buf.data())
+
+    for rot in (0, 90, 180, 270):
+        d = pymupdf.open()
+        pg = d.new_page(width=400, height=560)
+        pg.set_rotation(rot)
+        r_vis = pymupdf.Rect(50, 70, 230, 118)
+        an = pg.add_freetext_annot(visual_to_unrot_rect(pg, r_vis), "ROT 한글", fontsize=12)
+        an.set_info(content="ROT 한글", subject=orig_st.to_subject())
+        an.update()
+        ax = int(an.xref)
+        ft_st = PdfTextStyle(font_family="DejaVu Serif", fontsize=13, bold=True, text_color_hex="#DC2626", bg_mode="transparent")
+        fm = resolve_font_for_style(ft_st)
+        ap_doc = build_freetext_ap_doc(r_vis.width, r_vis.height, "ROT 한글 TEST", ft_st, fm)
+        attach_visual_doc_as_annot_ap(d, 0, ax, ap_doc)
+        ap_doc.close()
+
+        pg = d[0]
+        s_vis = pymupdf.Rect(260, 70, 310, 120)
+        sa = pg.add_stamp_annot(visual_to_unrot_rect(pg, s_vis), stamp=0)
+        sa.update()
+        sa.set_rect(visual_to_unrot_rect(pg, s_vis))
+        sx = int(sa.xref)
+        sap = build_image_stamp_ap_doc(s_vis.width, s_vis.height, png_bytes)
+        attach_visual_doc_as_annot_ap(d, 0, sx, sap)
+        sap.close()
+
+        raw = d.tobytes(garbage=3, deflate=True)
+        d.close()
+
+        d2 = pymupdf.open(stream=raw, filetype="pdf")
+        p2 = d2[0]
+        pix = p2.get_pixmap(matrix=pymupdf.Matrix(1, 1), alpha=False)
+        ft_ink = sum(
+            1
+            for y in range(int(r_vis.y0), int(r_vis.y1))
+            for x in range(int(r_vis.x0), int(r_vis.x1))
+            if pix.pixel(x, y) != (255, 255, 255)
+        )
+        assert ft_ink > 50, f"Expected FreeText ink for rot={rot}, got {ft_ink}"
+        # Check Stamp transparent corner, red center, and exact square bounds
+        assert pix.pixel(int(s_vis.x0) + 1, int(s_vis.y0) + 1) == (255, 255, 255)
+        cx, cy = int((s_vis.x0 + s_vis.x1) / 2), int((s_vis.y0 + s_vis.y1) / 2)
+        cr, cg, cb = pix.pixel(cx, cy)[:3]
+        assert cr > 180 and cg < 80 and cb < 80
+        reloaded_st = [a for a in p2.annots() if a.type[1] == "Stamp"][0]
+        sback = annot_visual_rect(p2, reloaded_st)
+        assert abs(sback.width - s_vis.width) < 1.0 and abs(sback.height - s_vis.height) < 1.0
+        # Verify annot_visual_rect roundtrip
+        reloaded_ft = [a for a in p2.annots() if a.type[1] == "FreeText"][0]
+        back = annot_visual_rect(p2, reloaded_ft)
+        assert abs(back.x0 - r_vis.x0) < 1.0 and abs(back.y0 - r_vis.y0) < 1.0
+        d2.close()
+
+
+
 
 

@@ -1116,8 +1116,8 @@ def build_app_qss(p: ThemePalette, ui_font: str = "") -> str:
         color: {p.text};
         border: 1px solid transparent;
         border-radius: 6px;
-        padding: 4px 8px;
-        font-size: 12px;
+        padding: 4px 5px;
+        font-size: 11.5px;
         font-weight: 500;
     }}
     QToolButton#PdfToolBtn:hover, QToolButton#PdfActionBtn:hover {{
@@ -1138,8 +1138,8 @@ def build_app_qss(p: ThemePalette, ui_font: str = "") -> str:
         color: {p.accent};
         border: 1px solid {p.accent};
         border-radius: 6px;
-        padding: 4px 10px;
-        font-size: 12px;
+        padding: 4px 8px;
+        font-size: 11.5px;
         font-weight: 600;
     }}
     QToolButton#PdfConvertBtn:hover {{

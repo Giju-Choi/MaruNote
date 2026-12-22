@@ -1,4 +1,4 @@
-# Maru Note (마루 노트) v1.01
+# Maru Note (마루 노트) v1.10
 
 **가볍고 편안한 데스크톱 마크다운(`.md`) 뷰어 & 에디터**
 
@@ -20,26 +20,26 @@ Python(`PySide6`)으로 제작되어 무거운 웹 브라우저 엔진 없이 �
 - **단일 창 실행 & 작업 관리자 식별**: 파일 연결 실행 시 기존 창 새 탭으로 열리며, 네이티브 런처(`MaruNote.exe`)를 통해 Windows 작업 관리자에 `Maru Note` 이름·아이콘·메모리 사용량이 표시됨
 - **코드 블록 및 `.sql` · `.py` · `.bat` / `.cmd` 코드 파일 구문 강조 + 인코딩 보존**: 외부 라이브러리 추가나 용량 증가 없이(0 KB) **UTF-16 LE/BE(SSMS 기본 인코딩) · UTF-8 BOM · CP949** 등 다양한 인코딩 및 **CRLF/LF 줄바꿈**을 자동 감지·보존하여 글자 벌어짐 없이 열고 저장하며, `.sql`(키워드·T-SQL 프로시저 키워드·함수·데이터 타입·`@변수`·`N'...'` 문자열·주석), `.py`(키워드·함수·클래스/데코레이터·문자열·`#` 주석), `.bat`/`.cmd`(Windows 배치 명령어·환경 변수 `%VAR%`/`!VAR!`/`%~dp0`·`::`/`REM` 주석·`/옵션`·`:라벨` 목차) 구문 강조 및 `Tab`(4칸) 들여쓰기를 지원합니다.
 - **GitHub Releases 자동 업데이트 확인**: 실행 시 백그라운드 자동 업데이트 확인 알림 배너 및 `도움말 → 업데이트 확인...`에서 최신 버전·릴리즈 노트를 확인하고 초경량 업데이트 파일을 바로 다운로드
-- **PDF 직접 뷰어·주석·페이지 편집 및 다양한 형식 저장/변환**:
-  - **PDF 직접 열기 (`Ctrl+S` 원자적 저장)**: `.pdf` 파일을 변환 없이 원본 레이아웃 그대로 고해상도 렌더링(`Ctrl+휠` 25%~400% 확대/축소, `Ctrl+F` 검색), 텍스트 선택·복사, 형광펜·밑줄·취소선·한글 스티커 메모·한글 FreeText 글상자·지우개(`Ctrl+Z`/`Ctrl+Y`), 페이지 회전(±90°)·이동·삭제·병합·추출 및 인쇄 지원. 상단 **`MD로 변환`** 버튼으로 필요 시 즉시 마크다운 탭 변환 가능
+- **PDF 직접 뷰어 · 고급 텍스트 편집 · 서명/도장 · 페이지 편집 및 다양한 형식 저장/변환**:
+  - **PDF 직접 열기 (`Ctrl+S` 원자적 저장)**: `.pdf` 파일을 변환 없이 원본 레이아웃 그대로 고해상도 렌더링(`Ctrl+휠` 25%~400% 확대/축소, `Ctrl+F` 검색), 텍스트 선택·복사, **텍스트 상자·이미지 선택/드래그 이동/8방향 크기 조절/방향키 미세 이동(`Shift+방향키` 10pt)/`Delete` 삭제**, **문서 폰트 자동 감지·스포이드(PC 폰트 매칭 + 한글 폴백)**, **투명/흰색/메모/사용자 배경·테두리·정렬·굵게/기울임 스타일 저장**, **표 선·이미지를 유지하는 기존 PDF 글자 바로 수정(`글자수정`)**, **투명 PNG 서명/도장/이미지 삽입(`이미지`)**, 형광펜·밑줄·취소선·한글 스티커 메모·지우개(`Ctrl+Z`/`Ctrl+Y`), 페이지 회전(±90°)·이동·삭제·병합·추출 및 인쇄 지원. 상단 **`MD로 변환`** 버튼으로 필요 시 즉시 마크다운 탭 변환 가능
   - **다른 이름으로 저장(`Ctrl+Shift+S`)**: Markdown(`.md`) · 텍스트(`.txt`) · SQL(`.sql`) · Python(`.py`) · Batch(`.bat`) · PDF(`.pdf`) · Word(`.docx`)
   - **불러오기 자동 변환**: `.docx`, `.html`/`.htm`, `.csv`/`.tsv` 파일을 열거나 드래그하면 편집 가능한 마크다운으로 변환 (`.pdf`는 직접 뷰어·편집 탭, `.sql`/`.py`/`.bat`/`.cmd`/`.txt`는 원래 인코딩을 유지해 손실 없이 편집)
 - **라이트 · 세피아 · 다크 테마 & 화면 배율(`50%`~`250%`)**: 눈이 편안한 따뜻한 종이(세피아) 테마 및 `Ctrl + 마우스 휠` 배율 조절
 
 ## 설치 및 실행 방법
 
-### 1. Windows 설치 / 업데이트 파일 (v1.01 권장 · 제작사: ARA Soft)
+### 1. Windows 설치 / 업데이트 파일 (v1.10 권장 · 제작사: ARA Soft)
 
-- **최초 설치용 (전체 오프라인 인스톨러)**: **`MaruNote-Setup-1.01.exe`** — Python 사전 설치나 인터넷 연결 없이 오프라인 PC에서도 즉시 설치·실행됩니다. 시작 메뉴/바탕 화면 바로가기, `.md`/`.markdown`/`.mdown`/`.mdx` 파일 연결, 제거 프로그램(`Uninstall.exe`)이 함께 구성됩니다.
-- **기존 사용자 업데이트용 (초경량 업데이트)**: **`MaruNote-Update-1.01.exe`** — 이미 설치된 `runtime/` 실행 환경과 사용자 설정은 그대로 유지한 채 앱 코드만 수백 KB 용량으로 빠르게 갱신합니다. 앱 내 **`도움말 → 업데이트 확인...`**에서는 이 경량 업데이트 파일을 우선 내려받습니다.
-- 두 파일을 모두 같은 GitHub Release(`v1.01`)에 함께 올려 두면 신규/기존 사용자 모두 알맞은 파일을 받을 수 있습니다. (직전 공개 버전: `v1.00`)
+- **최초 설치용 (전체 오프라인 인스톨러)**: **`MaruNote-Setup-1.10.exe`** — Python 사전 설치나 인터넷 연결 없이 오프라인 PC에서도 즉시 설치·실행됩니다. 시작 메뉴/바탕 화면 바로가기, `.md`/`.markdown`/`.mdown`/`.mdx` 파일 연결, 제거 프로그램(`Uninstall.exe`)이 함께 구성됩니다.
+- **기존 사용자 업데이트용 (초경량 업데이트)**: **`MaruNote-Update-1.10.exe`** — 이미 설치된 `runtime/` 실행 환경과 사용자 설정은 그대로 유지한 채 앱 코드만 수백 KB 용량으로 빠르게 갱신합니다. 앱 내 **`도움말 → 업데이트 확인...`**에서는 이 경량 업데이트 파일을 우선 내려받습니다.
+- 두 파일을 모두 같은 GitHub Release(`v1.10`)에 함께 올려 두면 신규/기존 사용자 모두 알맞은 파일을 받을 수 있습니다. (직전 공개 버전: `v1.01`)
 
 ### 2. Microsoft Store (MSIX) 배포 및 빌드
 
-- **Store ID**: `9MZPF46RN1H6` · **패키지 이름**: `ARASoft.MaruNote` · **MSIX 버전**: `1.0.1.0`
+- **Store ID**: `9MZPF46RN1H6` · **패키지 이름**: `ARASoft.MaruNote` · **MSIX 버전**: `1.1.0.0`
 - **Microsoft Store 정책 준수**: MSIX 패키지 환경(`GetCurrentPackageFullName` 감지)으로 실행될 때는 자체 `.exe` 업데이터와 시작 시 업데이트 확인을 비활성화하고 Microsoft Store 자동 업데이트(`ms-windows-store://pdp/?ProductId=9MZPF46RN1H6`)로 안내합니다.
 - **GitHub Actions 원클릭 `.msix` 빌드**: [.github/workflows/build-msix.yml](.github/workflows/build-msix.yml) (`windows-latest`에서 테스트 + `makepri.exe` + `makeappx.exe` 실행 후 `.msix` 아티팩트 생성)
-- **로컬 Windows SDK `.msix` 패키징**: `python installer/build_msix.py` (또는 `installer\build_msix_windows.bat`, 혹은 Linux에서 생성한 `MaruNote-MSIX-Stage-1.01.zip` 압축 해제 후 `pack_msix.bat` 실행)
+- **로컬 Windows SDK `.msix` 패키징**: `python installer/build_msix.py` (또는 `installer\build_msix_windows.bat`, 혹은 Linux에서 생성한 `MaruNote-MSIX-Stage-1.10.zip` 압축 해제 후 `pack_msix.bat` 실행)
 
 ### 3. 라이선스 및 개인정보 보호
 

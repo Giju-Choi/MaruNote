@@ -2678,6 +2678,179 @@ def test_msix_store_mode_disables_self_updater_and_shows_licenses(qapp, tmp_path
         _close_cleanly(win2)
 
 
+def test_pdf_advanced_editing_move_resize_font_match_replace_and_image_stamp(qapp, tmp_path):
+    import pymupdf
+    from PySide6.QtCore import QBuffer, QIODevice
+    from PySide6.QtGui import QColor, QImage, QPainter
+
+    from md_editor.pdf_fonts import PdfTextStyle, annot_visual_rect
+    from md_editor.settings_manager import SettingsManager
+
+    # Build invoice-style PDF with shaded header, border lines, colored heading, and body cell
+    pdf_path = tmp_path / "invoice.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.draw_rect(pymupdf.Rect(40, 120, 555, 220), color=(0.6, 0.6, 0.6), width=1.0)
+    page.draw_rect(pymupdf.Rect(40, 120, 555, 150), fill=(0.93, 0.93, 0.93), color=(0.6, 0.6, 0.6), width=1.0)
+    page.insert_text((50, 82), "INVOICE #1001", fontsize=18, fontname="hebo", color=(0.11, 0.30, 0.85))
+    page.insert_text((50, 140), "Item Description", fontsize=11, fontname="hebo", color=(0.1, 0.1, 0.1))
+    page.insert_text((50, 180), "OLD VALUE", fontsize=12, fontname="helv", color=(0.07, 0.09, 0.15))
+    doc.save(str(pdf_path))
+    doc.close()
+
+    # Build transparent red circular stamp PNG
+    stamp_png = tmp_path / "stamp.png"
+    img = QImage(80, 80, QImage.Format.Format_ARGB32)
+    img.fill(QColor(0, 0, 0, 0))
+    qp = QPainter(img)
+    qp.setBrush(QColor(220, 38, 38, 235))
+    qp.drawEllipse(12, 12, 56, 56)
+    qp.end()
+    img.save(str(stamp_png), "PNG")
+
+    def _ink_count(pg, rect_tuple):
+        pix = pg.get_pixmap(matrix=pymupdf.Matrix(1, 1), alpha=False)
+        x0, y0, x1, y1 = [int(v) for v in rect_tuple]
+        return sum(
+            1
+            for y in range(max(0, y0), min(pix.height, y1))
+            for x in range(max(0, x0), min(pix.width, x1))
+            if pix.pixel(x, y) != (255, 255, 255)
+        )
+
+    cfg = tmp_path / "settings.json"
+    win = MainWindow(settings=SettingsManager(cfg))
+    try:
+        assert win.open_file(pdf_path)
+        QApplication.processEvents()
+        pdf_tab = win.current_tab
+        assert pdf_tab.is_pdf_tab is True
+
+        # Verify all 10 toolbar tools exist
+        assert set(pdf_tab._tool_buttons.keys()) == {
+            "select",
+            "highlight",
+            "underline",
+            "strikeout",
+            "note",
+            "freetext",
+            "text_replace",
+            "eyedropper",
+            "image_stamp",
+            "delete",
+        }
+
+        # 1. Font eyedropper samples heading style
+        picked = pdf_tab.pick_style_at(0, 90, 76)
+        assert picked is not None
+        assert abs(picked.fontsize - 18.0) < 0.2
+        assert picked.bold is True
+        assert picked.bg_mode == "transparent"
+
+        # 2. Add auto-matched transparent FreeText box + verify move, resize, nudge, delete + undo
+        old_box = (80.0, 260.0, 240.0, 300.0)
+        x_ft = pdf_tab.add_freetext_on_page(0, old_box, "MATCHED FONT 한글", style=picked)
+        assert x_ft > 0
+        assert _ink_count(pdf_tab._get_page(0), old_box) > 100
+
+        # Move box to (260, 340)
+        moved_box = (260.0, 340.0, 420.0, 380.0)
+        assert pdf_tab.move_or_resize_annot(0, x_ft, moved_box) is True
+        assert _ink_count(pdf_tab._get_page(0), old_box) == 0
+        assert _ink_count(pdf_tab._get_page(0), moved_box) > 100
+
+        # Resize box wider & taller (triggers clean /AP/N rebuild)
+        resized_box = (260.0, 340.0, 480.0, 420.0)
+        assert pdf_tab.move_or_resize_annot(0, x_ft, resized_box) is True
+        p0 = pdf_tab._get_page(0)
+        ft_annot = next(a for a in p0.annots() if int(a.xref) == x_ft)
+        vr = annot_visual_rect(p0, ft_annot)
+        assert abs(vr.width - 220.0) < 1.5 and abs(vr.height - 80.0) < 1.5
+        restored_meta = PdfTextStyle.from_subject(ft_annot.info.get("subject", ""))
+        assert restored_meta is not None and restored_meta.bold is True and restored_meta.bg_mode == "transparent"
+
+        # Nudge selected annotation by arrow-key delta
+        assert pdf_tab.nudge_selected_annot(10.0, -5.0) is True
+        p0 = pdf_tab._get_page(0)
+        ft_annot = next(a for a in p0.annots() if int(a.xref) == x_ft)
+        vr2 = annot_visual_rect(p0, ft_annot)
+        assert abs(vr2.x0 - 270.0) < 1.5 and abs(vr2.y0 - 335.0) < 1.5
+
+        # Delete selected annotation and undo
+        assert pdf_tab.delete_selected_annot() is True
+        assert pdf_tab.total_annotation_count() == 0
+        pdf_tab.undo()
+        assert pdf_tab.total_annotation_count() == 1
+
+        # 3. Direct existing PDF text edit (Redact & Replace) preserving table border drawings
+        before_drawings = len(pdf_tab._get_page(0).get_drawings())
+        target_hits = pdf_tab._get_page(0).search_for("OLD VALUE")
+        assert target_hits
+        tr = target_hits[0]
+        rep_style = PdfTextStyle(
+            raw_pdf_font="Helvetica",
+            font_family="Helvetica",
+            fontsize=12.0,
+            text_color_hex="#111827",
+            bg_mode="transparent",
+            border=False,
+        )
+        x_rep = pdf_tab.replace_pdf_text_in_rect(
+            0, (tr.x0, tr.y0, tr.x1, tr.y1), "NEW VALUE 2026", rep_style, redact_original=True
+        )
+        assert x_rep > 0
+        p0 = pdf_tab._get_page(0)
+        assert "OLD VALUE" not in p0.get_text("text")
+        assert "NEW VALUE 2026" in p0.get_text("text")
+        assert len(p0.get_drawings()) >= before_drawings
+
+        # Undo restores OLD VALUE cleanly, Redo re-applies replacement
+        pdf_tab.undo()
+        assert "OLD VALUE" in pdf_tab._get_page(0).get_text("text")
+        pdf_tab.redo()
+        assert "OLD VALUE" not in pdf_tab._get_page(0).get_text("text")
+        assert "NEW VALUE 2026" in pdf_tab._get_page(0).get_text("text")
+
+        # 4. Transparent image/stamp insertion, move, and resize
+        s_rect = (420.0, 260.0, 490.0, 330.0)
+        x_st = pdf_tab.add_image_stamp_on_page(0, s_rect, stamp_png)
+        assert x_st > 0
+        p0 = pdf_tab._get_page(0)
+        st_annot = next(a for a in p0.annots() if int(a.xref) == x_st)
+        svr = annot_visual_rect(p0, st_annot)
+        assert abs(svr.width - 70.0) < 1.0 and abs(svr.height - 70.0) < 1.0
+        pix = p0.get_pixmap(matrix=pymupdf.Matrix(1, 1), alpha=False)
+        assert pix.pixel(422, 262) == (255, 255, 255)
+        cr, cg, cb = pix.pixel(455, 295)[:3]
+        assert cr > 180 and cg < 80 and cb < 80
+
+        s_moved = (360.0, 480.0, 450.0, 570.0)
+        assert pdf_tab.move_or_resize_annot(0, x_st, s_moved) is True
+        pix2 = pdf_tab._get_page(0).get_pixmap(matrix=pymupdf.Matrix(1, 1), alpha=False)
+        assert _ink_count(pdf_tab._get_page(0), s_rect) == 0
+        cr2, cg2, cb2 = pix2.pixel(405, 525)[:3]
+        assert cr2 > 180 and cg2 < 80 and cb2 < 80
+
+        # 5. Atomic save & reopen verifies full persistence
+        assert win.save_file() is True
+        assert pdf_tab.is_dirty is False
+
+        reopened = pymupdf.open(str(pdf_path))
+        try:
+            rp = reopened[0]
+            assert "OLD VALUE" not in rp.get_text("text")
+            assert "NEW VALUE 2026" in rp.get_text("text")
+            annots = list(rp.annots())
+            types = {a.type[1] for a in annots}
+            assert {"FreeText", "Stamp"}.issubset(types)
+            assert len(annots) == 3
+        finally:
+            reopened.close()
+    finally:
+        _close_cleanly(win)
+
+
+
 
 
 

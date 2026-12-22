@@ -3,7 +3,7 @@ Unicode True
 
 !define PRODUCT_NAME "Maru Note (마루 노트)"
 !define APP_SHORT_NAME "Maru Note"
-!define PRODUCT_VERSION "1.01"
+!define PRODUCT_VERSION "1.10"
 !define PRODUCT_PUBLISHER "ARA Soft"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MaruNote"
 
@@ -12,17 +12,17 @@ Unicode True
 !endif
 
 Name "${PRODUCT_NAME} ${PRODUCT_VERSION}"
-OutFile "build\MaruNote-Setup-1.01.exe"
+OutFile "build\MaruNote-Setup-1.10.exe"
 InstallDir "$LOCALAPPDATA\Programs\MaruNote"
 InstallDirRegKey HKCU "Software\MaruNote" "InstallDir"
 RequestExecutionLevel user
 SetCompressor lzma
 
-VIProductVersion "1.0.1.0"
+VIProductVersion "1.1.0.0"
 VIAddVersionKey "ProductName" "Maru Note"
-VIAddVersionKey "FileDescription" "Maru Note v1.01 Full Offline Setup"
-VIAddVersionKey "FileVersion" "1.01"
-VIAddVersionKey "ProductVersion" "1.01"
+VIAddVersionKey "FileDescription" "Maru Note v1.10 Full Offline Setup"
+VIAddVersionKey "FileVersion" "1.10"
+VIAddVersionKey "ProductVersion" "1.10"
 VIAddVersionKey "CompanyName" "${PRODUCT_PUBLISHER}"
 VIAddVersionKey "LegalCopyright" "Copyright (C) 2026 ${PRODUCT_PUBLISHER}"
 
@@ -44,7 +44,7 @@ VIAddVersionKey "LegalCopyright" "Copyright (C) 2026 ${PRODUCT_PUBLISHER}"
 !insertmacro MUI_LANGUAGE "Korean"
 !insertmacro MUI_LANGUAGE "English"
 
-Section "Maru Note 1.01 (필수 - 오프라인 실행 환경 포함)" SecCore
+Section "Maru Note 1.10 (필수 - 오프라인 실행 환경 포함)" SecCore
   SectionIn RO
 
   ; Clean up any previous .venv or runtime cleanly before offline copy
@@ -109,11 +109,11 @@ Section ".md / .markdown / .mdown / .mdx 파일 연결" SecAssoc
   System::Call 'shell32.dll::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
 SectionEnd
 
-LangString DESC_SecCore ${LANG_KOREAN} "인터넷 연결이나 별도 Python 설치 없이 바로 실행되는 Maru Note 1.01 전체 패키지를 설치합니다."
+LangString DESC_SecCore ${LANG_KOREAN} "인터넷 연결이나 별도 Python 설치 없이 바로 실행되는 Maru Note 1.10 전체 패키지를 설치합니다."
 LangString DESC_SecDesktop ${LANG_KOREAN} "바탕 화면에 Maru Note 바로가기 아이콘을 추가합니다."
 LangString DESC_SecAssoc ${LANG_KOREAN} ".md, .markdown, .mdown, .mdx 파일을 더블클릭하면 Maru Note로 바로 열리도록 연결합니다."
 
-LangString DESC_SecCore ${LANG_ENGLISH} "Install standalone Maru Note 1.01 offline package and bundled runtime."
+LangString DESC_SecCore ${LANG_ENGLISH} "Install standalone Maru Note 1.10 offline package and bundled runtime."
 LangString DESC_SecDesktop ${LANG_ENGLISH} "Create a Desktop shortcut for Maru Note."
 LangString DESC_SecAssoc ${LANG_ENGLISH} "Associate .md, .markdown, .mdown, and .mdx files with Maru Note."
 
