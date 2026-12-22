@@ -847,6 +847,7 @@ textarea:focus-visible {
   flex-direction: column;
 }
 
+.editor-stage.is-hidden,
 .pane-wysiwyg.is-hidden,
 .pane-editor.is-hidden,
 .pane-preview.is-hidden,
