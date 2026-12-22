@@ -3015,6 +3015,45 @@ def test_pdf_page_widget_mouse_drag_move_hover_double_click_and_widget_redact(qa
         after_txt = p_after.get_text("text")
         assert "OLD WIDGET 10393" not in after_txt
         assert "NEW REPLACED 10890" in after_txt
+
+        # Verify _PdfFreeTextDialog.values() preserves redact flag after dialog closes (exec()/accept())
+        from md_editor.pdf_tab import _PdfFreeTextDialog
+
+        dlg_on = _PdfFreeTextDialog(initial_text="Check On", show_redact_option=True, parent=win)
+        dlg_on.show()
+        dlg_on.accept()
+        assert dlg_on.values()[2] is True
+
+        dlg_unchecked = _PdfFreeTextDialog(initial_text="Check Off", show_redact_option=True, parent=win)
+        dlg_unchecked.show()
+        dlg_unchecked.chk_redact.setChecked(False)
+        dlg_unchecked.accept()
+        assert dlg_unchecked.values()[2] is False
+
+        dlg_hidden = _PdfFreeTextDialog(initial_text="Hidden", show_redact_option=False, parent=win)
+        dlg_hidden.show()
+        dlg_hidden.accept()
+        assert dlg_hidden.values()[2] is False
+
+        # End-to-end _on_text_replace_requested verifies original PDF text is actually erased, not overlaid
+        orig_exec = _PdfFreeTextDialog.exec
+        try:
+            def _accept_with_replacement(self_dlg):
+                self_dlg.text_edit.setPlainText("REPLACED VIA DIALOG")
+                self_dlg.accept()
+                return int(self_dlg.DialogCode.Accepted)
+
+            _PdfFreeTextDialog.exec = _accept_with_replacement
+            hits = pdf_tab._get_page(0).search_for("Suntsu Electronics, Inc.")
+            assert hits
+            hr = hits[0]
+            pdf_tab._on_text_replace_requested(0, hr.x0, hr.y0, hr.x1, hr.y1)
+        finally:
+            _PdfFreeTextDialog.exec = orig_exec
+
+        end_txt = pdf_tab._get_page(0).get_text("text")
+        assert "Suntsu Electronics, Inc." not in end_txt
+        assert "REPLACED VIA DIALOG" in end_txt
     finally:
         _close_cleanly(win)
 

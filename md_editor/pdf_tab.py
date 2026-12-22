@@ -169,6 +169,7 @@ class _PdfFreeTextDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.setMinimumWidth(440)
+        self._show_redact_option = bool(show_redact_option)
         self._base_style = (initial_style or PdfTextStyle(fontsize=12.0, text_color_hex="#1D4ED8", bg_mode="note", border=True)).normalized()
         self._custom_text_color = self._base_style.text_color_hex
         self._custom_bg_color = self._base_style.bg_color_hex
@@ -384,7 +385,7 @@ class _PdfFreeTextDialog(QDialog):
         return (
             self.text_edit.toPlainText().strip(),
             style,
-            bool(self.chk_redact.isChecked()) if self.chk_redact.isVisible() else False,
+            bool(self._show_redact_option and self.chk_redact.isChecked()),
         )
 
 
