@@ -1,4 +1,4 @@
-# Maru Note (마루 노트) v1.10
+# Maru Note (마루 노트) v1.11
 
 **가볍고 편안한 데스크톱 마크다운(`.md`) 뷰어 & 에디터**
 
@@ -28,18 +28,18 @@ Python(`PySide6`)으로 제작되어 무거운 웹 브라우저 엔진 없이 �
 
 ## 설치 및 실행 방법
 
-### 1. Windows 설치 / 업데이트 파일 (v1.10 권장 · 제작사: ARA Soft)
+### 1. Windows 설치 / 업데이트 파일 (v1.11 권장 · 제작사: ARA Soft)
 
-- **최초 설치용 (전체 오프라인 인스톨러)**: **`MaruNote-Setup-1.10.exe`** — Python 사전 설치나 인터넷 연결 없이 오프라인 PC에서도 즉시 설치·실행됩니다. 시작 메뉴/바탕 화면 바로가기, `.md`/`.markdown`/`.mdown`/`.mdx` 파일 연결, 제거 프로그램(`Uninstall.exe`)이 함께 구성됩니다.
-- **기존 사용자 업데이트용 (초경량 업데이트)**: **`MaruNote-Update-1.10.exe`** — 이미 설치된 `runtime/` 실행 환경과 사용자 설정은 그대로 유지한 채 앱 코드만 수백 KB 용량으로 빠르게 갱신합니다. 앱 내 **`도움말 → 업데이트 확인...`**에서는 이 경량 업데이트 파일을 우선 내려받습니다.
-- 두 파일을 모두 같은 GitHub Release(`v1.10`)에 함께 올려 두면 신규/기존 사용자 모두 알맞은 파일을 받을 수 있습니다. (직전 공개 버전: `v1.01`)
+- **최초 설치용 (전체 오프라인 인스톨러)**: **`MaruNote-Setup-1.11.exe`** — Python 사전 설치나 인터넷 연결 없이 오프라인 PC에서도 즉시 설치·실행됩니다. 시작 메뉴/바탕 화면 바로가기, `.md`/`.markdown`/`.mdown`/`.mdx` 파일 연결, 제거 프로그램(`Uninstall.exe`)이 함께 구성됩니다.
+- **기존 사용자 업데이트용 (초경량 업데이트)**: **`MaruNote-Update-1.11.exe`** — 이미 설치된 `runtime/` 실행 환경과 사용자 설정은 그대로 유지한 채 앱 코드만 수백 KB 용량으로 빠르게 갱신합니다. 앱 내 **`도움말 → 업데이트 확인...`**에서는 이 경량 업데이트 파일을 우선 내려받습니다.
+- 두 파일을 모두 같은 GitHub Release(`v1.11`)에 함께 올려 두면 신규/기존 사용자 모두 알맞은 파일을 받을 수 있습니다. (직전 공개 버전: `v1.10`)
 
 ### 2. Microsoft Store (MSIX) 배포 및 빌드
 
-- **Store ID**: `9MZPF46RN1H6` · **패키지 이름**: `ARASoft.MaruNote` · **MSIX 버전**: `1.1.0.0`
+- **Store ID**: `9MZPF46RN1H6` · **패키지 이름**: `ARASoft.MaruNote` · **MSIX 버전**: `1.1.1.0`
 - **Microsoft Store 정책 준수**: MSIX 패키지 환경(`GetCurrentPackageFullName` 감지)으로 실행될 때는 자체 `.exe` 업데이터와 시작 시 업데이트 확인을 비활성화하고 Microsoft Store 자동 업데이트(`ms-windows-store://pdp/?ProductId=9MZPF46RN1H6`)로 안내합니다.
 - **GitHub Actions 원클릭 `.msix` 빌드**: [.github/workflows/build-msix.yml](.github/workflows/build-msix.yml) (`windows-latest`에서 테스트 + `makepri.exe` + `makeappx.exe` 실행 후 `.msix` 아티팩트 생성)
-- **로컬 Windows SDK `.msix` 패키징**: `python installer/build_msix.py` (또는 `installer\build_msix_windows.bat`, 혹은 Linux에서 생성한 `MaruNote-MSIX-Stage-1.10.zip` 압축 해제 후 `pack_msix.bat` 실행)
+- **로컬 Windows SDK `.msix` 패키징**: `python installer/build_msix.py` (또는 `installer\build_msix_windows.bat`, 혹은 Linux에서 생성한 `MaruNote-MSIX-Stage-1.11.zip` 압축 해제 후 `pack_msix.bat` 실행)
 
 ### 3. 라이선스 및 개인정보 보호
 

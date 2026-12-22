@@ -2,7 +2,7 @@
 
 __app_name__ = "Maru Note"
 __app_display_name__ = "Maru Note (마루 노트)"
-__version__ = "1.10"
+__version__ = "1.11"
 __publisher__ = "ARA Soft"
 __license__ = "GNU AGPL-3.0"
 __github_repo__ = "Giju-Choi/MaruNote"

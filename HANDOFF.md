@@ -13,9 +13,11 @@
 - **Microsoft Store Identity**:
   - `Package/Identity/Name`: `ARASoft.MaruNote`
   - `Package/Identity/Publisher`: `CN=65E88AEC-2071-44C3-929F-E23ADA528B32`
-  - `PublisherDisplayName`: `ARA Soft` · `PFN`: `ARASoft.MaruNote_7kr5p3ar0xy16` · `Store ID`: `9MZPF46RN1H6` · `MSIX Version`: `1.1.0.0`
+  - `PublisherDisplayName`: `ARA Soft` · `PFN`: `ARASoft.MaruNote_7kr5p3ar0xy16` · `Store ID`: `9MZPF46RN1H6` · `MSIX Version`: `1.1.1.0`
 - **GitHub 저장소**: https://github.com/Giju-Choi/MaruNote
-- **현재 빌드 버전 (`__version__ = "1.10"`)**: **`MaruNote-Setup-1.10.exe` · `MaruNote-Update-1.10.exe` · `MaruNote-1.10-x64.msix` · `MaruNote-MSIX-Stage-1.10.zip`** 빌드 및 GitHub Releases / Google Drive 동기화 (직전 배포 버전 `v1.01` 기준 신규 기능 추가 `+0.1` 정책 적용)
+- **현재 빌드 버전 (`__version__ = "1.11"`)**: **`MaruNote-Setup-1.11.exe` · `MaruNote-Update-1.11.exe` · `MaruNote-1.11-x64.msix` · `MaruNote-MSIX-Stage-1.11.zip`** 빌드 및 GitHub Releases / Google Drive 동기화 (직전 버전 `v1.10` 기준 버그 수정 `+0.01` 정책 적용)
+- **`v1.11` 주요 반영 사항**:
+  - **PDF 주석 마우스 드래그 이동·호버·더블클릭·우클릭 및 AcroForm 위젯 교체 버그 수정 ([md_editor/pdf_tab.py](md_editor/pdf_tab.py))**: `_find_annot_at()`이 지역 `page` 소멸 후 분리된 `pymupdf.Annot`을 반환(`FzErrorArgument`)하던 문제를 순수 Python `_AnnotHit` 스냅샷(`_find_annot_info_at()`)으로 해결하고, 1~2줄 작은 박스에서도 중앙 드래그 영역을 확보하도록 핸들 인식 허용 오차를 조정하며, `글자수정` 시 겹치는 AcroForm 위젯도 함께 삭제(`delete_widget`)하도록 보강
 - **`v1.10` 주요 반영 사항**:
   - **PDF 고급 편집 5종 구현 (외부 의존성 0 · `PyMuPDF` + `PySide6`)**: ① 텍스트 상자·메모·이미지 선택/드래그 이동/8방향 크기 조절(이미지 비율 고정, `Alt` 자유 변형)/방향키 `1pt`·`Shift+방향키` `10pt` 미세 이동/`Delete` 삭제, ② 문서 폰트 자동 감지·**스포이드(`스포이드`)**(PC 폰트 정확/유사 매칭 → PDF 내장 폰트 추출 → 고딕/명조/고정폭 대체 + 한글 폴백, 회전 페이지 `0°/90°/180°/270°` 보정), ③ **텍스트 상자 스타일 커스터마이징 및 저장 유지**(`투명`/`흰색`/`연노랑 메모`/`사용자 색상` 배경, 테두리, 정렬, 굵게/기울임, `0.5pt` 크기 조절, `maru_pdf_v1:` JSON 메타데이터 보존), ④ **기존 PDF 글자 바로 수정(`글자수정` — Redact & Replace)**(표 선·이미지 보존 + 주변 배경색 자동 샘플링), ⑤ **투명 배경 PNG 서명/도장/이미지 삽입(`이미지`)** (`Stamp` + `/AP/N` Form XObject, 1:1 비율 보존) ([md_editor/pdf_fonts.py](md_editor/pdf_fonts.py), [md_editor/pdf_tab.py](md_editor/pdf_tab.py), [md_editor/icons.py](md_editor/icons.py), [md_editor/themes.py](md_editor/themes.py))
 - **`v1.01` 주요 반영 사항**:
@@ -94,7 +96,7 @@ md-viewer-editor/
 │   ├── updater.py                       # GitHub Releases 업데이터 + is_msix_package() + version_to_msix_quad()
 │   └── single_instance.py               # QLocalServer 단일 창 파일 열기 IPC
 ├── installer/
-│   ├── AppxManifest.xml                 # Microsoft Store MSIX 매니페스트 (ARASoft.MaruNote, 1.1.0.0)
+│   ├── AppxManifest.xml                 # Microsoft Store MSIX 매니페스트 (ARASoft.MaruNote, 1.1.1.0)
 │   ├── build_msix.py                    # MSIX 아이콘 40종 + 스테이징 ZIP + Windows SDK makepri/makeappx 빌더
 │   ├── build_msix_windows.bat           # Windows용 MSIX 빌드 래퍼 (ASCII + CRLF)
 │   ├── msix_assets/                     # MSIX scale(100~400)/targetsize/altform-unplated 아이콘 40종
@@ -133,6 +135,7 @@ md-viewer-editor/
 | **v1.00** | **PDF 직접 뷰어·주석·페이지 편집·원자적 저장(`PdfTab` + `MD로 변환`)**, **`.bat`/`.cmd` 배치 스크립트 지원**(`CP949`/`CRLF` 보존·구문 강조·`:라벨` TOC), **원문 ↔ 수정본 비교(`Ctrl+Alt+D` · `~/.maru_note/drafts/` SSD 임시저장 · `<space>`/`<br>` 전용 선택 반영 · `완료 · 원문 저장`)** |
 | **v1.01** | **좌측 `[태그]` 단일 클릭 `[미리보기]` 탭 · `열기`/더블클릭/편집/`탭에 고정` 핀 고정**, **제작사 `ARA Soft` 공통 적용**, **버전 관리 정책(`+0.01` 수정 / `+0.1` 신규 기능) 및 [`parse_version()`](md_editor/updater.py) 정규화**, **Microsoft Store MSIX(`ARASoft.MaruNote` / `9MZPF46RN1H6` / `1.0.1.0`) 패키징 · Policy `10.2.5` 분기 · `GNU AGPL-3.0` 라이선스 · `PRIVACY.md` · GitHub Actions MSIX 자동 빌드 및 스토어 등록 에셋 완비** |
 | **v1.10** | **PDF 고급 편집 5종 (`md_editor/pdf_fonts.py` + `pdf_tab.py`)**: 텍스트/주석 박스 **드래그 이동 · 8방향 크기 조절**(도장 비율 고정, `Alt` 해제)·키보드 미세 이동(`Arrow`/`Shift+Arrow`)·삭제(`Delete`), **문서 스타일 스포이드(`스타일 추출`)**, **동일 폰트/크기/색상/배경/테두리 텍스트 박스 추가 · 재편집**(OS 폰트 + 임베디드 폰트 3단계 매칭, 회전 페이지 시각 좌표 보정), **기존 텍스트 교체**(텍스트 전용 redaction으로 표 테두리/이미지 보존), **이미지/서명/도장(`PNG`/`JPG`/`WEBP`) 삽입**(`stamp.set_rect` 비율 보존) · GitHub Actions 태그 `v*` 릴리즈 `.msix` 자동 첨부(`contents: write`) · MSIX `1.1.0.0` |
+| **v1.11** | **PDF 주석 마우스 드래그 이동·호버·더블클릭·우클릭 및 AcroForm 위젯 교체 수정 (`md_editor/pdf_tab.py`)**: `_find_annot_at()`의 해제된 `pymupdf.Annot` 반환 버그를 순수 Python `_AnnotHit` 스냅샷(`_find_annot_info_at()`)으로 수정, 1~2줄 작은 박스 드래그 편의성을 위한 핸들 인식 오차 축소, `글자수정` 시 겹치는 AcroForm 위젯 동시 삭제(`delete_widget`) · 실제 `QMouseEvent` 회귀 테스트 추가 · MSIX `1.1.1.0` |
 
 ---
 
@@ -180,25 +183,25 @@ python3 installer/build_offline_windows_installer.py --update-only
   - `/tmp/MaruNote-Update-<VERSION>.exe` (기존 사용자용 경량 업데이트, 약 350~660 KB)
 
 ### 4) Microsoft Store (MSIX) 패키지 빌드 및 제출
-- **Partner Center 앱 ID**: `ARASoft.MaruNote` · **Store ID**: `9MZPF46RN1H6` · **MSIX 버전**: `1.1.0.0` (`version_to_msix_quad(__version__)`)
-- **방법 1 (GitHub Actions 권장)**: [.github/workflows/build-msix.yml](.github/workflows/build-msix.yml) (`windows-latest`에서 `pytest -v` + `python installer/build_msix.py` + `makepri.exe`/`makeappx.exe` 실행 → `MaruNote-1.10-MSIX` 아티팩트로 `MaruNote-1.10-x64.msix` 생성 및 `v*` 태그 릴리즈 자동 첨부)
+- **Partner Center 앱 ID**: `ARASoft.MaruNote` · **Store ID**: `9MZPF46RN1H6` · **MSIX 버전**: `1.1.1.0` (`version_to_msix_quad(__version__)`)
+- **방법 1 (GitHub Actions 권장)**: [.github/workflows/build-msix.yml](.github/workflows/build-msix.yml) (`windows-latest`에서 `pytest -v` + `python installer/build_msix.py` + `makepri.exe`/`makeappx.exe` 실행 → `MaruNote-1.11-MSIX` 아티팩트로 `MaruNote-1.11-x64.msix` 생성 및 `v*` 태그 릴리즈 자동 첨부)
 - **방법 2 (로컬 Windows SDK)**:
   - 저장소 루트에서 `installer\build_msix_windows.bat` (또는 `python installer/build_msix.py`) 실행
-  - 또는 Linux에서 생성된 `MaruNote-MSIX-Stage-1.10.zip` 압축을 풀고 `pack_msix.bat` 실행 (`resources.pri` + `MaruNote-1.10-x64.msix` 생성)
+  - 또는 Linux에서 생성된 `MaruNote-MSIX-Stage-1.11.zip` 압축을 풀고 `pack_msix.bat` 실행 (`resources.pri` + `MaruNote-1.11-x64.msix` 생성)
 - **정책 및 라이선스 준수**:
   - `is_msix_package()` (`GetCurrentPackageFullName` / `MARU_NOTE_STORE_MODE=1`)가 참일 때는 GitHub `.exe` 업데이터 및 시작 시 업데이트 확인, 설정의 시작 업데이트 체크박스를 숨기고 `ms-windows-store://pdp/?ProductId=9MZPF46RN1H6`로 연결합니다 (Store Policy `10.2.5`).
   - `launcher.c`는 `PYTHONDONTWRITEBYTECODE=1`, `PYTHONUTF8=1` 및 인자가 있는 CLI 실행 시 CWD 유지를 적용하며, `main.py`는 `os.add_dll_directory()`로 읽기 전용 `WindowsApps` 경로에서 DLL 로드를 보장합니다.
 
 ### 5) 버전 관리 정책 및 다음 버전 배포 순서
-- **버전 증가 규칙** (직전 배포 기준: `v1.01` 배포 완료 → 현재 `v1.10`):
-  - **기존 기능 버그 수정 / 기능 개선·수정**: **`+0.01`** (예: `v1.10` → `v1.11` → `v1.12`)
-  - **새로운 기능 추가**: **`+0.1`** (예: `v1.10` → `v1.20`, 이후 수정 시 `+0.01`)
+- **버전 증가 규칙** (직전 버전: `v1.10` → 현재 `v1.11`):
+  - **기존 기능 버그 수정 / 기능 개선·수정**: **`+0.01`** (예: `v1.11` → `v1.12` → `v1.13`)
+  - **새로운 기능 추가**: **`+0.1`** (예: `v1.11` → `v1.20`, 이후 수정 시 `+0.01`)
   - `md_editor/updater.py`의 `parse_version()`은 `v1.1`과 `v1.10`을 동일하게 `(1, 10)`으로 정규화하므로 소수 첫째 자리(`1.1`) 또는 둘째 자리(`1.10`) 어느 형식으로 릴리즈해도 `v1.01`~`v1.09`보다 최신으로 정상 판정됩니다.
 - **릴리즈 빌드 전 체크리스트**:
-  1. 아래 파일들의 버전(`1.10` / `1.1.0.0` / `1,1,0,0`)과 제작사(`ARA Soft`) 통일:
+  1. 아래 파일들의 버전(`1.11` / `1.1.1.0` / `1,1,1,0`)과 제작사(`ARA Soft`) 통일:
      - `md_editor/__init__.py` (`__version__`, `__publisher__ = "ARA Soft"`)
      - `installer/build_offline_windows_installer.py` (`VERSION`)
-     - `installer/AppxManifest.xml` (`Identity Version="1.1.0.0"`, Store 등록 ID 일치)
+     - `installer/AppxManifest.xml` (`Identity Version="1.1.1.0"`, Store 등록 ID 일치)
      - `installer/launcher.rc`, `installer/launcher.nsi`, `installer/maru_note_setup.nsi`, `installer/maru_note_update.nsi` (`CompanyName` / `PRODUCT_PUBLISHER = "ARA Soft"`)
      - `README.md`, `sample_welcome.md`, `HANDOFF.md`
   2. `pytest -v` 전체 통과 확인 후 `python3 installer/build_offline_windows_installer.py` 및 `python3 installer/build_msix.py` 실행
@@ -234,7 +237,7 @@ python3 installer/build_offline_windows_installer.py --update-only
 
 ## 7. 태블릿 PWA 웹앱 (`web/`) 및 Android 2단계 로드맵
 
-데스크톱(`v1.10` / MSIX `1.1.0.0`) 빌드 스크립트(`build_msix.py`, `maru_note_setup.nsi`)는 명시 경로만 패키징하므로 동일 저장소의 `web/` 디렉터리에 별도 분리 영향 없이 배치했습니다.
+데스크톱(`v1.11` / MSIX `1.1.1.0`) 빌드 스크립트(`build_msix.py`, `maru_note_setup.nsi`)는 명시 경로만 패키징하므로 동일 저장소의 `web/` 디렉터리에 별도 분리 영향 없이 배치했습니다.
 
 - **1단계 (완료): 태블릿 최적화 PWA (`web/`)**
   - Vite + Vanilla TypeScript + Vanilla CSS (`marked`, `dompurify`, `pdfjs-dist` 지연 로드, `base: './'`)

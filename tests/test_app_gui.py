@@ -2850,6 +2850,175 @@ def test_pdf_advanced_editing_move_resize_font_match_replace_and_image_stamp(qap
         _close_cleanly(win)
 
 
+def test_pdf_page_widget_mouse_drag_move_hover_double_click_and_widget_redact(qapp, tmp_path):
+    import pymupdf
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter
+
+    from md_editor.pdf_fonts import PdfTextStyle, annot_visual_rect
+    from md_editor.settings_manager import SettingsManager
+
+    # Create a PDF containing plain text and an AcroForm text widget
+    pdf_path = tmp_path / "drag_widget.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((72, 120), "Suntsu Electronics, Inc.", fontsize=11)
+    widget = pymupdf.Widget()
+    widget.field_name = "ship_from_addr"
+    widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+    widget.rect = pymupdf.Rect(72, 260, 290, 300)
+    widget.field_value = "OLD WIDGET 10393"
+    widget.text_fontsize = 11
+    page.add_widget(widget)
+    doc.save(str(pdf_path))
+    doc.close()
+
+    stamp_png = tmp_path / "stamp_drag.png"
+    img = QImage(48, 48, QImage.Format.Format_ARGB32)
+    img.fill(QColor(0, 0, 0, 0))
+    qp = QPainter(img)
+    qp.setBrush(QColor(37, 99, 235, 220))
+    qp.drawEllipse(6, 6, 36, 36)
+    qp.end()
+    img.save(str(stamp_png), "PNG")
+
+    def _ink_count(pg, rect_tuple):
+        pix = pg.get_pixmap(matrix=pymupdf.Matrix(1, 1), alpha=False)
+        x0, y0, x1, y1 = [int(v) for v in rect_tuple]
+        return sum(
+            1
+            for y in range(max(0, y0), min(pix.height, y1))
+            for x in range(max(0, x0), min(pix.width, x1))
+            if pix.pixel(x, y) != (255, 255, 255)
+        )
+
+    def _send_mouse(widget_obj, ev_type, pos_pt, scale, button, buttons):
+        qp_pos = QPointF(pos_pt[0] * scale, pos_pt[1] * scale)
+        ev = QMouseEvent(ev_type, qp_pos, qp_pos, button, buttons, Qt.KeyboardModifier.NoModifier)
+        if ev_type == QMouseEvent.Type.MouseMove:
+            widget_obj.mouseMoveEvent(ev)
+        elif ev_type == QMouseEvent.Type.MouseButtonPress:
+            widget_obj.mousePressEvent(ev)
+        elif ev_type == QMouseEvent.Type.MouseButtonRelease:
+            widget_obj.mouseReleaseEvent(ev)
+        elif ev_type == QMouseEvent.Type.MouseButtonDblClick:
+            widget_obj.mouseDoubleClickEvent(ev)
+
+    cfg = tmp_path / "settings.json"
+    win = MainWindow(settings=SettingsManager(cfg))
+    try:
+        assert win.open_file(pdf_path)
+        QApplication.processEvents()
+        pdf_tab = win.current_tab
+        pw = pdf_tab._page_widgets[0]
+        s = pw._scale
+
+        style = PdfTextStyle(
+            font_family="DejaVu Sans",
+            fontsize=11.0,
+            text_color_hex="#111827",
+            bg_mode="transparent",
+            border=False,
+        )
+        orig_rect = (72.0, 150.0, 260.0, 186.0)
+        x_ft = pdf_tab.add_freetext_on_page(0, orig_rect, "101-2503 60 YEOLLIJI-RO\nGYEONGGI-DO 10890", style=style)
+        assert x_ft > 0
+        # Also add an Image Stamp to confirm coexistence
+        x_st = pdf_tab.add_image_stamp_on_page(0, (360.0, 140.0, 410.0, 190.0), stamp_png)
+        assert x_st > 0
+        QApplication.processEvents()
+
+        # Re-select FreeText and hover inside interior (away from 8 handles)
+        pdf_tab._set_selected_annot(0, x_ft)
+        p0 = pdf_tab._get_page(0)
+        ft_a = next(a for a in p0.annots() if int(a.xref) == x_ft)
+        r0 = annot_visual_rect(p0, ft_a)
+        interior = (r0.x0 + r0.width * 0.65, r0.y0 + r0.height * 0.5)
+
+        _send_mouse(pw, QMouseEvent.Type.MouseMove, interior, s, Qt.MouseButton.NoButton, Qt.MouseButton.NoButton)
+        assert pw.cursor().shape() == Qt.CursorShape.SizeAllCursor
+        assert "텍스트 상자" in pw.toolTip()
+
+        # Real mouse drag-move by (+60, +55) pt (clears r0 height so rects do not overlap)
+        target = (interior[0] + 60.0, interior[1] + 55.0)
+        _send_mouse(pw, QMouseEvent.Type.MouseButtonPress, interior, s, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton)
+        assert pw._interaction_mode == "move_annot"
+        _send_mouse(pw, QMouseEvent.Type.MouseMove, target, s, Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton)
+        _send_mouse(pw, QMouseEvent.Type.MouseButtonRelease, target, s, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton)
+        QApplication.processEvents()
+
+        p0 = pdf_tab._get_page(0)
+        ft_a = next(a for a in p0.annots() if int(a.xref) == x_ft)
+        r1 = annot_visual_rect(p0, ft_a)
+        assert abs((r1.x0 - r0.x0) - 60.0) < 2.0
+        assert abs((r1.y0 - r0.y0) - 55.0) < 2.0
+        assert _ink_count(p0, (r0.x0, r0.y0, r0.x1, r0.y1)) == 0
+        assert _ink_count(p0, (r1.x0, r1.y0, r1.x1, r1.y1)) > 50
+
+        # Real mouse drag-resize on SE handle
+        se_pt = (r1.x1, r1.y1)
+        se_target = (r1.x1 + 30.0, r1.y1 + 20.0)
+        _send_mouse(pw, QMouseEvent.Type.MouseButtonPress, se_pt, s, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton)
+        assert pw._interaction_mode == "resize_annot"
+        _send_mouse(pw, QMouseEvent.Type.MouseMove, se_target, s, Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton)
+        _send_mouse(pw, QMouseEvent.Type.MouseButtonRelease, se_target, s, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton)
+        QApplication.processEvents()
+
+        p0 = pdf_tab._get_page(0)
+        ft_a = next(a for a in p0.annots() if int(a.xref) == x_ft)
+        r2 = annot_visual_rect(p0, ft_a)
+        assert abs(r2.x0 - r1.x0) < 1.5 and abs(r2.y0 - r1.y0) < 1.5
+        assert abs((r2.width - r1.width) - 30.0) < 2.0
+        assert abs((r2.height - r1.height) - 20.0) < 2.0
+
+        # Real mouse double-click emits annot_edit_requested(0, x_ft)
+        # Temporarily disconnect the modal dialog slot so headless pytest verifies the signal without blocking
+        dbl_hits: list[tuple[int, int]] = []
+        pw.annot_edit_requested.disconnect(pdf_tab._on_annot_edit_requested)
+        pw.annot_edit_requested.connect(lambda pi, xr: dbl_hits.append((pi, xr)))
+        try:
+            interior2 = (r2.x0 + r2.width * 0.65, r2.y0 + r2.height * 0.5)
+            _send_mouse(pw, QMouseEvent.Type.MouseButtonDblClick, interior2, s, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton)
+            assert dbl_hits == [(0, x_ft)]
+        finally:
+            pw.annot_edit_requested.connect(pdf_tab._on_annot_edit_requested)
+
+        # Click empty area clears selection; clicking back inside FreeText re-selects & drags cleanly
+        empty_pt = (500.0, 500.0)
+        _send_mouse(pw, QMouseEvent.Type.MouseButtonPress, empty_pt, s, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton)
+        _send_mouse(pw, QMouseEvent.Type.MouseButtonRelease, empty_pt, s, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton)
+        assert pdf_tab._selected_annot is None
+
+        _send_mouse(pw, QMouseEvent.Type.MouseButtonPress, interior2, s, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton)
+        assert pdf_tab._selected_annot == (0, x_ft)
+        assert pw._interaction_mode == "move_annot"
+        re_target = (interior2[0] - 25.0, interior2[1] + 15.0)
+        _send_mouse(pw, QMouseEvent.Type.MouseMove, re_target, s, Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton)
+        _send_mouse(pw, QMouseEvent.Type.MouseButtonRelease, re_target, s, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton)
+        QApplication.processEvents()
+
+        p0 = pdf_tab._get_page(0)
+        ft_a = next(a for a in p0.annots() if int(a.xref) == x_ft)
+        r3 = annot_visual_rect(p0, ft_a)
+        assert abs((r3.x0 - r2.x0) - (-25.0)) < 2.0
+        assert abs((r3.y0 - r2.y0) - 15.0) < 2.0
+
+        # Replacing text over an AcroForm text widget deletes the overlapping widget cleanly
+        assert list(pdf_tab._get_page(0).widgets() or [])
+        assert "OLD WIDGET 10393" in pdf_tab._get_page(0).get_text("text")
+        x_rep = pdf_tab.replace_pdf_text_in_rect(
+            0, (72.0, 260.0, 290.0, 300.0), "NEW REPLACED 10890", style, redact_original=True
+        )
+        assert x_rep > 0
+        p_after = pdf_tab._get_page(0)
+        assert len(list(p_after.widgets() or [])) == 0
+        after_txt = p_after.get_text("text")
+        assert "OLD WIDGET 10393" not in after_txt
+        assert "NEW REPLACED 10890" in after_txt
+    finally:
+        _close_cleanly(win)
+
+
 
 
 

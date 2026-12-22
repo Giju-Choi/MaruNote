@@ -6,6 +6,7 @@ import json
 import os
 import re
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -75,6 +76,14 @@ from md_editor.themes import LIGHT_PALETTE, ThemePalette
 _PAGE_TOKEN_RE = re.compile(r"^(\d+)(?:\s*-\s*(\d+))?$")
 _MOVABLE_ANNOT_TYPES = frozenset({"FreeText", "Stamp", "Text"})
 _RESIZABLE_ANNOT_TYPES = frozenset({"FreeText", "Stamp"})
+
+
+@dataclass(frozen=True)
+class _AnnotHit:
+    xref: int
+    type_name: str
+    rect_vis: tuple[float, float, float, float]
+    label: str
 
 
 def parse_page_range(spec: str, total_pages: int) -> list[int]:
@@ -546,7 +555,10 @@ class _PdfPageWidget(QWidget):
             or self._selected_annot_type not in _RESIZABLE_ANNOT_TYPES
         ):
             return ""
-        tol = max(5.0, 7.5 / self._scale)
+        x0, y0, x1, y1 = self._selected_annot_rect_pt
+        w = max(1.0, x1 - x0)
+        h = max(1.0, y1 - y0)
+        tol = min(max(4.0, 6.0 / self._scale), max(3.5, min(w, h) * 0.24))
         best_name = ""
         best_dist = tol + 1.0
         for name, (hx, hy) in self._handle_centers(self._selected_annot_rect_pt).items():
@@ -559,21 +571,28 @@ class _PdfPageWidget(QWidget):
                     best_name = name
         return best_name
 
-    def _find_annot_at(self, pt_x: float, pt_y: float) -> Optional[pymupdf.Annot]:
+    def _find_annot_info_at(self, pt_x: float, pt_y: float) -> Optional[_AnnotHit]:
         page = self._page_getter(self.page_index)
         if page is None:
             return None
         pt = pymupdf.Point(pt_x, pt_y)
-        matched_movable: Optional[pymupdf.Annot] = None
-        matched_other: Optional[pymupdf.Annot] = None
+        matched_movable: Optional[_AnnotHit] = None
+        matched_other: Optional[_AnnotHit] = None
         for annot in page.annots():
             r = annot_visual_rect(page, annot)
             inflated = pymupdf.Rect(r.x0 - 4.0, r.y0 - 4.0, r.x1 + 4.0, r.y1 + 4.0)
             if inflated.contains(pt):
-                if _annot_type_name(annot) in _MOVABLE_ANNOT_TYPES:
-                    matched_movable = annot
+                tname = _annot_type_name(annot)
+                hit = _AnnotHit(
+                    xref=int(annot.xref),
+                    type_name=tname,
+                    rect_vis=(float(r.x0), float(r.y0), float(r.x1), float(r.y1)),
+                    label=self._annot_label(annot),
+                )
+                if tname in _MOVABLE_ANNOT_TYPES:
+                    matched_movable = hit
                 else:
-                    matched_other = annot
+                    matched_other = hit
         return matched_movable if matched_movable is not None else matched_other
 
     @staticmethod
@@ -744,23 +763,18 @@ class _PdfPageWidget(QWidget):
                     return
 
                 # 2. Check movable annotations (FreeText, Stamp, Text)
-                annot = self._find_annot_at(pt[0], pt[1])
-                if annot is not None and _annot_type_name(annot) in _MOVABLE_ANNOT_TYPES:
-                    page = self._page_getter(self.page_index)
-                    if page is not None:
-                        vr = annot_visual_rect(page, annot)
-                        r_tuple = (float(vr.x0), float(vr.y0), float(vr.x1), float(vr.y1))
-                        tname = _annot_type_name(annot)
-                        self.clear_selection()
-                        self.set_selected_annot(int(annot.xref), r_tuple, tname)
-                        self.annot_selected.emit(self.page_index, int(annot.xref))
-                        self._interaction_mode = "move_annot"
-                        self._interaction_orig_rect = r_tuple
-                        self._preview_rect_pt = r_tuple
-                        self.setCursor(Qt.CursorShape.SizeAllCursor)
-                        self.update()
-                        event.accept()
-                        return
+                hit = self._find_annot_info_at(pt[0], pt[1])
+                if hit is not None and hit.type_name in _MOVABLE_ANNOT_TYPES:
+                    self.clear_selection()
+                    self.set_selected_annot(hit.xref, hit.rect_vis, hit.type_name)
+                    self.annot_selected.emit(self.page_index, hit.xref)
+                    self._interaction_mode = "move_annot"
+                    self._interaction_orig_rect = hit.rect_vis
+                    self._preview_rect_pt = hit.rect_vis
+                    self.setCursor(Qt.CursorShape.SizeAllCursor)
+                    self.update()
+                    event.accept()
+                    return
 
                 # 3. Clicking empty area clears annotation selection and starts text selection
                 if self._selected_annot_xref >= 0:
@@ -818,32 +832,32 @@ class _PdfPageWidget(QWidget):
                 self.setCursor(self._cursor_for_handle(handle))
                 self.setToolTip("드래그하여 크기 조절")
                 return
-            annot = self._find_annot_at(pt[0], pt[1])
-            if annot is not None and _annot_type_name(annot) in _MOVABLE_ANNOT_TYPES:
+            hit = self._find_annot_info_at(pt[0], pt[1])
+            if hit is not None and hit.type_name in _MOVABLE_ANNOT_TYPES:
                 self.setCursor(Qt.CursorShape.SizeAllCursor)
             else:
                 self.setCursor(Qt.CursorShape.IBeamCursor)
-            self.setToolTip(self._annot_label(annot) if annot is not None else "")
+            self.setToolTip(hit.label if hit is not None else "")
             super().mouseMoveEvent(event)
             return
 
         self._update_cursor_for_tool(tool)
-        annot = self._find_annot_at(pt[0], pt[1])
-        self.setToolTip(self._annot_label(annot) if annot is not None else "")
+        hit = self._find_annot_info_at(pt[0], pt[1])
+        self.setToolTip(hit.label if hit is not None else "")
         super().mouseMoveEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             pt = self._to_pdf_pt(event.position())
-            annot = self._find_annot_at(pt[0], pt[1])
-            if annot is not None and _annot_type_name(annot) in ("Text", "FreeText"):
+            hit = self._find_annot_info_at(pt[0], pt[1])
+            if hit is not None and hit.type_name in ("Text", "FreeText"):
                 self._dragging = False
                 self._interaction_mode = ""
                 self._drag_start_pt = None
                 self._drag_end_pt = None
                 self._preview_rect_pt = None
                 self._interaction_orig_rect = None
-                self.annot_edit_requested.emit(self.page_index, int(annot.xref))
+                self.annot_edit_requested.emit(self.page_index, hit.xref)
                 event.accept()
                 return
         super().mouseDoubleClickEvent(event)
@@ -947,7 +961,7 @@ class _PdfPageWidget(QWidget):
 
     def contextMenuEvent(self, event) -> None:
         pt = self._to_pdf_pt(QPointF(event.pos()))
-        annot = self._find_annot_at(pt[0], pt[1])
+        hit = self._find_annot_info_at(pt[0], pt[1])
         menu = QMenu(self)
 
         if self._selected_text:
@@ -968,9 +982,9 @@ class _PdfPageWidget(QWidget):
             )
             menu.addSeparator()
 
-        if annot is not None:
-            tname = _annot_type_name(annot)
-            xref = int(annot.xref)
+        if hit is not None:
+            tname = hit.type_name
+            xref = hit.xref
             if tname in ("Text", "FreeText"):
                 menu.addAction(
                     "메모/텍스트 편집...",
@@ -2481,6 +2495,14 @@ class PdfTab(QWidget):
                 images=pymupdf.PDF_REDACT_IMAGE_NONE,
                 graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
             )
+            try:
+                rot_mat = p2.rotation_matrix
+                for w in list(p2.widgets() or []):
+                    w_vis = pymupdf.Rect(w.rect) * rot_mat
+                    if w_vis.intersects(redact_vis):
+                        p2.delete_widget(w)
+            except Exception:
+                pass
 
         st = style.normalized()
         longest_line = max((len(line) for line in clean.splitlines()), default=1)
