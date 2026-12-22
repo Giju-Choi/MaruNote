@@ -16,9 +16,21 @@ type WinWithFsAccess = Window & {
   showSaveFilePicker?: (opts?: Record<string, unknown>) => Promise<FileSystemFileHandle>;
 };
 
+export function isAppleDevice(
+  nav: { userAgent?: string; platform?: string; maxTouchPoints?: number } | undefined =
+    typeof navigator !== 'undefined' ? navigator : undefined,
+): boolean {
+  if (!nav) return false;
+  const ua = nav.userAgent ?? '';
+  const platform = nav.platform ?? '';
+  if (/iPad|iPhone|iPod/i.test(ua)) return true;
+  if (/Macintosh|Mac OS X/i.test(ua) || /Mac/i.test(platform)) return true;
+  return false;
+}
+
 export class LocalProvider implements StorageProvider {
   readonly id = 'local' as const;
-  readonly label = '기기 로컬 · iCloud';
+  readonly label = isAppleDevice() ? '기기 · iCloud' : '기기 로컬';
   readonly shortLabel = '로컬';
   readonly rootId = 'root';
 

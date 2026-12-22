@@ -28,7 +28,7 @@ import type {
 } from '../core/types';
 import { DropboxProvider } from '../storage/dropboxProvider';
 import { GoogleDriveProvider } from '../storage/gdriveProvider';
-import { LocalProvider } from '../storage/localProvider';
+import { LocalProvider, isAppleDevice } from '../storage/localProvider';
 import {
   cleanUrlAfterOAuth,
   consumePendingRedirect,
@@ -86,9 +86,10 @@ export class MaruNoteWebApp {
   private explorerEntries: FileEntry[] = [];
   private explorerLoading = false;
   private explorerError = '';
+  private readonly appleDevice = isAppleDevice();
   private breadcrumbs: Record<StorageProviderId, BreadcrumbItem[]> = {
     vault: [{ id: 'root', name: '보관함' }],
-    local: [{ id: 'root', name: '기기 · iCloud' }],
+    local: [{ id: 'root', name: isAppleDevice() ? '기기 · iCloud' : '기기 로컬' }],
     gdrive: [{ id: 'root', name: 'Google Drive' }],
     onedrive: [{ id: 'root', name: 'OneDrive' }],
     dropbox: [{ id: '', name: 'Dropbox' }],
@@ -191,7 +192,7 @@ export class MaruNoteWebApp {
               ${iconSvg('filePlus', 17)}
               <span class="hide-narrow">새 문서</span>
             </button>
-            <button type="button" class="icon-btn" id="btn-open-local" title="기기/iCloud 파일 열기 (Ctrl+O)" aria-label="파일 열기">
+            <button type="button" class="icon-btn" id="btn-open-local" title="${this.appleDevice ? '기기·iCloud 파일 열기 (Ctrl+O)' : '로컬 파일 열기 (Ctrl+O)'}" aria-label="파일 열기">
               ${iconSvg('folderOpen', 17)}
               <span class="hide-narrow">열기</span>
             </button>
@@ -1154,7 +1155,7 @@ export class MaruNoteWebApp {
         <div class="empty-state" style="min-height:55vh;">
           ${APP_LOGO_SVG}
           <h2 style="margin:6px 0 2px;font-size:18px;border:none;color:var(--text);">열린 문서가 없습니다</h2>
-          <p style="margin:0;">새 문서를 작성하거나, 기기/iCloud 및 클라우드 저장소에서 파일을 열어 보세요.</p>
+          <p style="margin:0;">${this.appleDevice ? '새 문서를 작성하거나, 기기·iCloud 및 클라우드 저장소에서 파일을 열어 보세요.' : '새 문서를 작성하거나, 로컬 및 클라우드 저장소에서 파일을 열어 보세요.'}</p>
           <div style="display:flex;gap:8px;margin-top:8px;">
             <button type="button" class="small-btn accent" id="empty-new-btn">+ 새 문서</button>
             <button type="button" class="small-btn" id="empty-open-btn">파일 열기</button>
@@ -1442,12 +1443,20 @@ export class MaruNoteWebApp {
       const localBtns =
         activeId === 'local'
           ? `<div style="display:flex;gap:6px;margin-bottom:8px;">
-              <button type="button" class="small-btn accent" style="flex:1;" id="btn-local-pick-files">파일 열기 (iCloud)</button>
-              ${this.local.hasDirectoryPicker() ? `<button type="button" class="small-btn" id="btn-local-pick-dir">폴더</button>` : ''}
+              <button type="button" class="small-btn accent" style="flex:1;" id="btn-local-pick-files">${this.appleDevice ? '파일 열기 (기기·iCloud)' : '파일 열기'}</button>
+              ${this.local.hasDirectoryPicker() ? `<button type="button" class="small-btn" id="btn-local-pick-dir">${this.appleDevice ? '폴더' : '폴더 열기'}</button>` : ''}
             </div>`
           : '';
       if (this.explorerEntries.length === 0) {
-        bodyHtml = `${localBtns}<div class="empty-state">표시할 파일이 없습니다.${activeId === 'local' ? '<br/>iPad/Android에서는 위 <strong>파일 열기</strong>로 iCloud·기기 파일을 선택하세요.' : ''}</div>`;
+        const emptyMsg =
+          activeId === 'local'
+            ? this.appleDevice
+              ? '표시할 파일이 없습니다.<br/>위의 <strong>파일 열기</strong> 버튼으로 기기 또는 iCloud Drive 파일을 선택하세요.'
+              : this.local.hasDirectoryPicker()
+                ? '표시할 파일이 없습니다.<br/>위의 <strong>파일 열기</strong> 또는 <strong>폴더 열기</strong> 버튼으로 로컬 문서를 선택하세요.'
+                : '표시할 파일이 없습니다.<br/>위의 <strong>파일 열기</strong> 버튼으로 기기 내 문서를 선택하세요.'
+            : '표시할 파일이 없습니다.';
+        bodyHtml = `${localBtns}<div class="empty-state"><p style="margin:0;line-height:1.6;">${emptyMsg}</p></div>`;
       } else {
         const activeTab = this.getActiveTab();
         bodyHtml = `${localBtns}<div class="file-list">${this.explorerEntries
@@ -1762,9 +1771,9 @@ export class MaruNoteWebApp {
 
           <div class="cloud-card">
             <div class="cloud-card-head">
-              <div class="cloud-card-title">${iconSvg('device', 16)} 기기 로컬 · iCloud &nbsp;/&nbsp; ${iconSvg('vault', 16)} 오프라인 보관함 <span class="cloud-dot connected"></span></div>
+              <div class="cloud-card-title">${iconSvg('device', 16)} ${this.appleDevice ? '기기 로컬 · iCloud' : '기기 로컬'} &nbsp;/&nbsp; ${iconSvg('vault', 16)} 오프라인 보관함 <span class="cloud-dot connected"></span></div>
             </div>
-            <div class="cloud-card-sub">별도 설정 없이 바로 사용 가능합니다. iPad에서는 파일 열기 버튼으로 iCloud Drive에 접근할 수 있습니다.</div>
+            <div class="cloud-card-sub">${this.appleDevice ? '별도 설정 없이 바로 사용 가능합니다. 파일 열기 버튼으로 기기 파일과 iCloud Drive에 접근할 수 있습니다.' : '별도 설정 없이 바로 사용 가능합니다. 로컬 파일·폴더 열기와 오프라인 보관함을 지원합니다.'}</div>
           </div>
         </div>
         <div class="modal-footer">

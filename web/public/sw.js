@@ -1,5 +1,5 @@
 /* Maru Note Web — Service Worker (Offline App Shell) */
-const CACHE_NAME = 'maru-note-shell-v1';
+const CACHE_NAME = 'maru-note-shell-v2';
 const SHELL_URLS = [
   './',
   './index.html',

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { classifyFileKind, getFileBadge, isSupportedFilename } from '../src/core/fileTypes';
 import { DropboxProvider, encodeDropboxApiArg } from '../src/storage/dropboxProvider';
 import { GoogleDriveProvider } from '../src/storage/gdriveProvider';
+import { isAppleDevice } from '../src/storage/localProvider';
 import { generateCodeChallenge, generateCodeVerifier, setTokenState } from '../src/storage/oauth';
 import { OneDriveProvider } from '../src/storage/onedriveProvider';
 
@@ -116,5 +117,55 @@ describe('cloud storage provider HTTP contracts', () => {
     expect(headers.Authorization).toBe('Bearer d-token');
     expect(/^[\x20-\x7e]+$/.test(headers['Dropbox-API-Arg'])).toBe(true);
     expect(JSON.parse(headers['Dropbox-API-Arg']).path).toBe('/노트/테스트.md');
+  });
+});
+
+describe('isAppleDevice OS detection', () => {
+  it('returns false for Windows, Android, and Linux browsers', () => {
+    expect(
+      isAppleDevice({
+        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        platform: 'Win32',
+        maxTouchPoints: 0,
+      }),
+    ).toBe(false);
+    expect(
+      isAppleDevice({
+        userAgent: 'Mozilla/5.0 (Linux; Android 14; SM-X910) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        platform: 'Linux armv8l',
+        maxTouchPoints: 5,
+      }),
+    ).toBe(false);
+    expect(
+      isAppleDevice({
+        userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0',
+        platform: 'Linux x86_64',
+        maxTouchPoints: 0,
+      }),
+    ).toBe(false);
+  });
+
+  it('returns true for iPhone, iPadOS desktop-mode Safari, and macOS browsers', () => {
+    expect(
+      isAppleDevice({
+        userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+        platform: 'iPhone',
+        maxTouchPoints: 5,
+      }),
+    ).toBe(true);
+    expect(
+      isAppleDevice({
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15',
+        platform: 'MacIntel',
+        maxTouchPoints: 5,
+      }),
+    ).toBe(true);
+    expect(
+      isAppleDevice({
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        platform: 'MacIntel',
+        maxTouchPoints: 0,
+      }),
+    ).toBe(true);
   });
 });
