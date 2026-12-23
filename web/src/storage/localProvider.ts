@@ -1,4 +1,4 @@
-import { classifyFileKind, FILE_ACCEPT_ATTR, getMimeTypeForFilename, isSupportedFilename } from '../core/fileTypes';
+import { classifyFileKind, DOCX_MIME, FILE_ACCEPT_ATTR, getMimeTypeForFilename, isDocxFilename, isSupportedFilename } from '../core/fileTypes';
 import { downloadBlob } from '../core/exporter';
 import type { FileContent, FileEntry } from '../core/types';
 import type { StorageProvider } from './provider';
@@ -52,12 +52,13 @@ export class LocalProvider implements StorageProvider {
         multiple: true,
         types: [
           {
-            description: '지원 문서 (MD, TXT, 코드, PDF)',
+            description: '지원 문서 (MD, TXT, 코드, PDF, DOCX)',
             accept: {
               'text/markdown': ['.md', '.markdown', '.mdown', '.mdx'],
               'text/plain': ['.txt', '.sql', '.py', '.bat', '.cmd', '.yaml', '.yml', '.csv', '.xml'],
               'application/json': ['.json'],
               'application/pdf': ['.pdf'],
+              [DOCX_MIME]: ['.docx'],
             },
           },
         ],
@@ -137,7 +138,7 @@ export class LocalProvider implements StorageProvider {
   private async readFileObject(id: string, file: File): Promise<FileContent> {
     const mimeType = file.type || getMimeTypeForFilename(file.name);
     const kind = classifyFileKind(file.name, mimeType);
-    if (kind === 'pdf') {
+    if (kind === 'pdf' || isDocxFilename(file.name, mimeType)) {
       const buf = await file.arrayBuffer();
       return { id, name: file.name, mimeType, kind, bytes: new Uint8Array(buf), modifiedAt: new Date(file.lastModified).toISOString() };
     }

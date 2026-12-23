@@ -1,4 +1,4 @@
-import { classifyFileKind, getMimeTypeForFilename, isSupportedFilename } from '../core/fileTypes';
+import { classifyFileKind, getMimeTypeForFilename, isDocxFilename, isSupportedFilename } from '../core/fileTypes';
 import type { FileContent, FileEntry } from '../core/types';
 import {
   generateCodeChallenge,
@@ -220,7 +220,7 @@ export class OneDriveProvider implements StorageProvider {
     if (!contentRes.ok) throw new Error(`OneDrive 파일 열기 실패 (${contentRes.status})`);
     const mimeType = meta.file?.mimeType || getMimeTypeForFilename(meta.name);
     const kind = classifyFileKind(meta.name, mimeType);
-    if (kind === 'pdf') {
+    if (kind === 'pdf' || isDocxFilename(meta.name, mimeType)) {
       return {
         id: meta.id,
         name: meta.name,

@@ -25,6 +25,9 @@ export default defineConfig({
           if (id.includes('pdf-lib')) {
             return 'pdflib';
           }
+          if (id.includes('docx') || id.includes('fflate')) {
+            return 'docx-vendor';
+          }
           if (id.includes('marked') || id.includes('dompurify')) {
             return 'markdown-vendor';
           }

@@ -1,6 +1,7 @@
 import { getCodeLanguageLabel, highlightCodeHtml } from '../core/codeHighlighter';
-import { exportDocument } from '../core/exporter';
-import { getFileBadge } from '../core/fileTypes';
+import { importDocxBytesToMarkdown } from '../core/docxCodec';
+import { exportDocxFile, exportDocument } from '../core/exporter';
+import { getFileBadge, isDocxFilename } from '../core/fileTypes';
 import { APP_LOGO_SVG, iconSvg } from '../core/icons';
 import {
   computeStats,
@@ -238,6 +239,7 @@ export class MaruNoteWebApp {
                 <button type="button" class="dropdown-item" data-export="md">${iconSvg('file', 16)} 마크다운 (.md)</button>
                 <button type="button" class="dropdown-item" data-export="txt">${iconSvg('file', 16)} 텍스트 (.txt)</button>
                 <button type="button" class="dropdown-item" data-export="html">${iconSvg('code', 16)} HTML (.html)</button>
+                <button type="button" class="dropdown-item" data-export="docx">${iconSvg('file', 16)} Word (.docx)</button>
                 <button type="button" class="dropdown-item" data-export="pdf">${iconSvg('printer', 16)} PDF 인쇄 · 저장</button>
               </div>
             </div>
@@ -541,7 +543,7 @@ export class MaruNoteWebApp {
       e.stopPropagation();
       this.exportMenuEl.classList.toggle('is-hidden');
     });
-    this.exportMenuEl.addEventListener('click', (e) => {
+    this.exportMenuEl.addEventListener('click', async (e) => {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-export]');
       if (!btn) return;
       this.exportMenuEl.classList.add('is-hidden');
@@ -551,7 +553,21 @@ export class MaruNoteWebApp {
         this.toast('비교 탭은 내보내기를 지원하지 않습니다.');
         return;
       }
-      const fmt = btn.dataset.export as 'md' | 'txt' | 'html' | 'pdf';
+      const fmt = btn.dataset.export as 'md' | 'txt' | 'html' | 'docx' | 'pdf';
+      if (fmt === 'docx') {
+        if (tab.kind === 'pdf') {
+          this.toast('PDF 탭은 PDF 편집기 저장 버튼을 이용해 주세요.');
+          return;
+        }
+        try {
+          this.toast('Word (.docx) 파일로 내보내는 중...');
+          await exportDocxFile(tab.name, tab.content);
+          this.toast('Word (.docx) 파일로 내보냈습니다.');
+        } catch (err) {
+          this.toast(err instanceof Error ? err.message : 'Word 내보내기에 실패했습니다.', true);
+        }
+        return;
+      }
       exportDocument(fmt, tab.name, tab.content, this.settings.theme);
       this.toast(fmt === 'pdf' ? '인쇄 / PDF 저장 창을 열었습니다.' : `${fmt.toUpperCase()} 파일로 내보냈습니다.`);
     });
@@ -991,17 +1007,51 @@ export class MaruNoteWebApp {
     this.wysiwyg.focus();
   }
 
+  private async openFileOrConvertDocx(
+    provider: StorageProviderId,
+    parentId: string,
+    file: FileContent,
+    displayPath?: string,
+    options?: { preview?: boolean },
+  ): Promise<boolean> {
+    if (isDocxFilename(file.name, file.mimeType) && file.bytes) {
+      this.toast('Word (.docx) 문서를 마크다운으로 변환하는 중...');
+      const md = await importDocxBytesToMarkdown(file.bytes, file.name);
+      const mdName = file.name.replace(/\.docx$/i, '') + '.md';
+      const entry = await this.vault.createFile('root', mdName, md);
+      this.openFileContentAsTab(
+        'vault',
+        'root',
+        { id: entry.id, name: entry.name, mimeType: 'text/markdown; charset=utf-8', kind: 'markdown', text: md },
+        entry.path,
+        options,
+      );
+      await this.refreshVaultTagCache();
+      if (this.settings.activeProvider === 'vault') {
+        await this.refreshExplorer();
+      }
+      this.toast(`"${mdName}"(으)로 변환하여 열었습니다.`);
+      return true;
+    }
+    this.openFileContentAsTab(provider, parentId, file, displayPath, options);
+    return false;
+  }
+
   private async openLocalFiles(): Promise<void> {
     try {
       const opened = await this.local.pickFiles();
       if (opened.length === 0) return;
+      let convertedAny = false;
       for (const item of opened) {
-        this.openFileContentAsTab('local', this.local.rootId, item, `로컬/${item.name}`);
+        const wasConverted = await this.openFileOrConvertDocx('local', this.local.rootId, item, `로컬/${item.name}`);
+        if (wasConverted) convertedAny = true;
       }
       if (this.settings.activeProvider === 'local') {
         await this.refreshExplorer();
       }
-      this.toast(`${opened.length}개 파일을 열었습니다.`);
+      if (!convertedAny || opened.length > 1) {
+        this.toast(`${opened.length}개 파일을 열었습니다.`);
+      }
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') return;
       this.toast(err instanceof Error ? err.message : '파일을 열지 못했습니다.', true);
@@ -1838,7 +1888,7 @@ export class MaruNoteWebApp {
         }
         try {
           const content = await favProvider.readFile(fav.id);
-          this.openFileContentAsTab(fav.provider, fav.parentId, content, fav.path);
+          await this.openFileOrConvertDocx(fav.provider, fav.parentId, content, fav.path);
           if (window.innerWidth < 960) {
             this.settings.sidebarOpen = false;
             this.applySidebarVisibility();
@@ -1916,7 +1966,7 @@ export class MaruNoteWebApp {
         }
         try {
           const content = await provider.readFile(entry.id);
-          this.openFileContentAsTab(activeId, entry.parentId, content, entry.path);
+          await this.openFileOrConvertDocx(activeId, entry.parentId, content, entry.path);
           if (window.innerWidth < 960) {
             this.settings.sidebarOpen = false;
             this.applySidebarVisibility();

@@ -1,4 +1,4 @@
-import { classifyFileKind, getMimeTypeForFilename, isSupportedFilename } from '../core/fileTypes';
+import { classifyFileKind, getMimeTypeForFilename, isDocxFilename, isSupportedFilename } from '../core/fileTypes';
 import type { FileContent, FileEntry } from '../core/types';
 import {
   generateCodeChallenge,
@@ -238,7 +238,7 @@ export class DropboxProvider implements StorageProvider {
     const name = filePath.split('/').filter(Boolean).pop() ?? 'document.md';
     const mimeType = getMimeTypeForFilename(name);
     const kind = classifyFileKind(name, mimeType);
-    if (kind === 'pdf') {
+    if (kind === 'pdf' || isDocxFilename(name, mimeType)) {
       return {
         id: filePath,
         name,

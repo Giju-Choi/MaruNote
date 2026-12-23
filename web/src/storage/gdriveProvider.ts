@@ -1,4 +1,4 @@
-import { classifyFileKind, getMimeTypeForFilename, isSupportedFilename } from '../core/fileTypes';
+import { classifyFileKind, getMimeTypeForFilename, isDocxFilename, isSupportedFilename } from '../core/fileTypes';
 import type { FileContent, FileEntry } from '../core/types';
 import {
   generateState,
@@ -158,7 +158,7 @@ export class GoogleDriveProvider implements StorageProvider {
     );
     if (!contentRes.ok) throw new Error(`Google Drive 파일 열기 실패 (${contentRes.status})`);
     const kind = classifyFileKind(meta.name, meta.mimeType);
-    if (kind === 'pdf') {
+    if (kind === 'pdf' || isDocxFilename(meta.name, meta.mimeType)) {
       return {
         id: meta.id,
         name: meta.name,

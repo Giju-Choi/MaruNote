@@ -1,3 +1,5 @@
+import { exportMarkdownToDocxBytes } from './docxCodec';
+import { DOCX_MIME } from './fileTypes';
 import { markdownToPlainText, renderMarkdownHtml } from './markdown';
 import type { ThemeName } from './types';
 
@@ -78,4 +80,10 @@ export function exportDocument(
     return;
   }
   downloadBlob(`${stem}.html`, buildStandaloneHtml(stem, content, theme), 'text/html; charset=utf-8');
+}
+
+export async function exportDocxFile(filename: string, markdown: string): Promise<void> {
+  const stem = filename.replace(/\.[^.]+$/, '') || 'document';
+  const bytes = await exportMarkdownToDocxBytes(markdown, stem);
+  downloadBlob(`${stem}.docx`, bytes, DOCX_MIME);
 }

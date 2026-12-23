@@ -1,4 +1,4 @@
-import { classifyFileKind, getMimeTypeForFilename } from '../core/fileTypes';
+import { classifyFileKind, getMimeTypeForFilename, isDocxFilename } from '../core/fileTypes';
 import type { FileContent, FileEntry, PersistedSession } from '../core/types';
 import type { StorageProvider } from './provider';
 
@@ -201,7 +201,7 @@ export class VaultProvider implements StorageProvider {
     const rec = await this.getRecord(fileId);
     if (!rec) throw new Error('보관함에서 파일을 찾을 수 없습니다.');
     const kind = classifyFileKind(rec.name, rec.mimeType);
-    if (kind === 'pdf' && rec.bytes) {
+    if ((kind === 'pdf' || isDocxFilename(rec.name, rec.mimeType)) && rec.bytes) {
       return {
         id: rec.id,
         name: rec.name,

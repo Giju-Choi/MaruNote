@@ -12,7 +12,9 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "docx": "^9.19.0",
     "dompurify": "^3.2.6",
+    "fflate": "^0.8.4",
     "marked": "^15.0.12",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^5.1.91"
