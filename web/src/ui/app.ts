@@ -70,6 +70,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   sidebarOpen: true,
   sidebarTab: 'files',
   activeProvider: 'vault',
+  folderDoubleClick: false,
 };
 
 const SOURCE_BADGES: Record<StorageProviderId, { short: string; label: string }> = {
@@ -82,6 +83,23 @@ const SOURCE_BADGES: Record<StorageProviderId, { short: string; label: string }>
 
 function escapeHtml(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function formatEntryTime(iso?: string): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '';
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function isRecentlyModified(iso?: string): boolean {
+  if (!iso) return false;
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return false;
+  const age = Date.now() - ts;
+  return age >= 0 && age < 86_400_000;
 }
 
 export class MaruNoteWebApp {
@@ -102,6 +120,7 @@ export class MaruNoteWebApp {
   private explorerEntries: FileEntry[] = [];
   private explorerLoading = false;
   private explorerError = '';
+  private selectedExplorerFolderId: string | null = null;
   private readonly appleDevice = isAppleDevice();
   private breadcrumbs: Record<StorageProviderId, BreadcrumbItem[]> = {
     vault: [{ id: 'root', name: '보관함' }],
@@ -1860,10 +1879,19 @@ export class MaruNoteWebApp {
         bodyHtml = `${localBtns}<div class="file-list">${this.explorerEntries
           .map((e) => {
             const isAct = activeTab && activeTab.provider === e.provider && activeTab.fileId === e.id;
+            const isFolderSel = e.isFolder && Boolean(this.settings.folderDoubleClick) && this.selectedExplorerFolderId === e.id;
             const key = makeItemKey(e.provider, e.id);
             const color = this.explorerMeta.colors[key];
             const remark = this.explorerMeta.remarks[key];
             const fav = isFavorite(this.explorerMeta, e.provider, e.id);
+            const modStr = formatEntryTime(e.modifiedAt);
+            const tooltipParts = [e.name];
+            if (modStr) tooltipParts.push(`최근 수정: ${modStr}`);
+            if (remark) tooltipParts.push(`메모: ${remark}`);
+            const entryTooltip = tooltipParts.join('\n');
+            const freshDot = isRecentlyModified(e.modifiedAt)
+              ? `<span class="entry-fresh-dot" title="24시간 이내 수정됨"></span>`
+              : '';
             const colorDot = color ? `<span class="entry-color-dot" style="background:${escapeHtml(color)};"></span>` : '';
             const remarkTag = remark ? `<span class="entry-remark" title="${escapeHtml(remark)}">${escapeHtml(remark)}</span>` : '';
             const actBtns = `
@@ -1872,10 +1900,11 @@ export class MaruNoteWebApp {
             `;
             if (e.isFolder) {
               return `<div class="file-row-wrap" style="${color ? `border-left:3px solid ${escapeHtml(color)};` : ''}">
-                <button type="button" class="file-row" data-entry-id="${escapeHtml(e.id)}" data-entry-folder="1">
+                <button type="button" class="file-row ${isFolderSel ? 'is-active' : ''}" data-entry-id="${escapeHtml(e.id)}" data-entry-folder="1" title="${escapeHtml(entryTooltip)}">
                   ${colorDot}
                   ${iconSvg('folder', 16)}
                   <span class="file-name">${escapeHtml(e.name)}</span>
+                  ${freshDot}
                   ${remarkTag}
                   ${iconSvg('chevronRight', 14)}
                 </button>
@@ -1884,10 +1913,11 @@ export class MaruNoteWebApp {
             }
             const badge = getFileBadge(e.name);
             return `<div class="file-row-wrap" style="${color ? `border-left:3px solid ${escapeHtml(color)};` : ''}">
-              <button type="button" class="file-row ${isAct ? 'is-active' : ''}" data-entry-id="${escapeHtml(e.id)}" data-entry-folder="0">
+              <button type="button" class="file-row ${isAct ? 'is-active' : ''}" data-entry-id="${escapeHtml(e.id)}" data-entry-folder="0" title="${escapeHtml(entryTooltip)}">
                 ${colorDot}
                 <span class="file-badge" style="background:${badge.color};">${badge.label}</span>
-                <span class="file-name" title="${escapeHtml(e.name)}">${escapeHtml(e.name)}</span>
+                <span class="file-name">${escapeHtml(e.name)}</span>
+                ${freshDot}
                 ${remarkTag}
               </button>
               ${actBtns}
@@ -1897,11 +1927,19 @@ export class MaruNoteWebApp {
       }
     }
 
+    const newFolderBtn =
+      activeId === 'vault'
+        ? `<button type="button" class="icon-btn" style="min-width:28px;height:28px;padding:0;" id="btn-exp-new-folder" title="새 폴더">${iconSvg('folderPlus', 15)}</button>`
+        : '';
+    const dblClickBtn = `<button type="button" class="icon-btn ${this.settings.folderDoubleClick ? 'is-active' : ''}" style="min-width:28px;height:28px;padding:0;font-size:11px;font-weight:700;" id="btn-exp-dblclick" title="${this.settings.folderDoubleClick ? '폴더 더블클릭 열기 (켜짐 · PC용)' : '폴더 한 번 탭 열기 (태블릿용 · 클릭 시 더블클릭 전환)'}">2×</button>`;
+
     this.sidebarBodyEl.innerHTML = `
       <div class="provider-pills">${pills}</div>
       <div class="explorer-toolbar">
         <div class="breadcrumb" style="margin:0;">${crumbHtml}</div>
         <div style="display:flex;gap:3px;">
+          ${dblClickBtn}
+          ${newFolderBtn}
           <button type="button" class="icon-btn" style="min-width:28px;height:28px;padding:0;" id="btn-exp-new" title="새 파일">${iconSvg('plus', 15)}</button>
           <button type="button" class="icon-btn" style="min-width:28px;height:28px;padding:0;" id="btn-exp-refresh" title="새로고침">${iconSvg('refresh', 14)}</button>
         </div>
@@ -1913,6 +1951,7 @@ export class MaruNoteWebApp {
     this.sidebarBodyEl.querySelectorAll<HTMLButtonElement>('[data-provider]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.settings.activeProvider = btn.dataset.provider as StorageProviderId;
+        this.selectedExplorerFolderId = null;
         this.schedulePersist();
         void this.refreshExplorer();
       });
@@ -1922,6 +1961,7 @@ export class MaruNoteWebApp {
       btn.addEventListener('click', () => {
         const idx = Number(btn.dataset.crumbIdx ?? '0');
         this.breadcrumbs[activeId] = this.breadcrumbs[activeId].slice(0, idx + 1);
+        this.selectedExplorerFolderId = null;
         void this.refreshExplorer();
       });
     });
@@ -1999,6 +2039,21 @@ export class MaruNoteWebApp {
     this.sidebarBodyEl.querySelector('#btn-exp-retry')?.addEventListener('click', () => void this.refreshExplorer());
     this.sidebarBodyEl.querySelector('#btn-exp-refresh')?.addEventListener('click', () => void this.refreshExplorer());
     this.sidebarBodyEl.querySelector('#btn-exp-new')?.addEventListener('click', () => void this.createNewDocument());
+    this.sidebarBodyEl.querySelector('#btn-exp-new-folder')?.addEventListener('click', () => {
+      const parentId = crumbs[crumbs.length - 1]?.id ?? 'root';
+      this.openNewVaultFolderModal(parentId);
+    });
+    this.sidebarBodyEl.querySelector('#btn-exp-dblclick')?.addEventListener('click', () => {
+      this.settings.folderDoubleClick = !this.settings.folderDoubleClick;
+      this.selectedExplorerFolderId = null;
+      this.schedulePersist();
+      this.renderFilesSidebar();
+      this.toast(
+        this.settings.folderDoubleClick
+          ? '폴더 더블클릭 열기 모드로 전환했습니다 (PC용).'
+          : '폴더 한 번 탭 열기 모드로 전환했습니다 (태블릿용).',
+      );
+    });
     this.sidebarBodyEl.querySelector('#btn-local-pick-files')?.addEventListener('click', () => void this.openLocalFiles());
     this.sidebarBodyEl.querySelector('#btn-local-pick-dir')?.addEventListener('click', async () => {
       try {
@@ -2018,6 +2073,12 @@ export class MaruNoteWebApp {
         const entry = this.explorerEntries.find((e) => e.id === id);
         if (!entry) return;
         if (isFolder) {
+          if (this.settings.folderDoubleClick) {
+            this.selectedExplorerFolderId = entry.id;
+            this.renderFilesSidebar();
+            return;
+          }
+          this.selectedExplorerFolderId = null;
           this.breadcrumbs[activeId].push({ id: entry.id, name: entry.name });
           await this.refreshExplorer();
           return;
@@ -2033,6 +2094,17 @@ export class MaruNoteWebApp {
           this.toast(err instanceof Error ? err.message : '파일을 불러오지 못했습니다.', true);
         }
       });
+      if (btn.dataset.entryFolder === '1') {
+        btn.addEventListener('dblclick', async () => {
+          if (!this.settings.folderDoubleClick) return;
+          const id = btn.dataset.entryId ?? '';
+          const entry = this.explorerEntries.find((e) => e.id === id);
+          if (!entry) return;
+          this.selectedExplorerFolderId = null;
+          this.breadcrumbs[activeId].push({ id: entry.id, name: entry.name });
+          await this.refreshExplorer();
+        });
+      }
     });
   }
 
@@ -2591,6 +2663,57 @@ export class MaruNoteWebApp {
       close();
       this.openFilesCompareTab(optA, optB);
     });
+  }
+
+  private openNewVaultFolderModal(parentId: string): void {
+    this.appModalEl.innerHTML = `
+      <div class="modal-card" style="max-width:380px;">
+        <div class="modal-header">
+          <h2 class="modal-title">${iconSvg('folderPlus', 17)} 새 폴더 만들기</h2>
+          <button type="button" class="icon-btn" id="new-folder-close" aria-label="닫기">${iconSvg('close', 16)}</button>
+        </div>
+        <div class="modal-body">
+          <label style="font-size:12px;color:var(--muted);">폴더 이름</label>
+          <input type="text" class="cloud-key-input" id="new-folder-name-input" maxlength="60" placeholder="예: 프로젝트, 주간 노트..." style="margin-top:6px;" />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="small-btn" id="new-folder-cancel">취소</button>
+          <button type="button" class="small-btn accent" id="new-folder-create">만들기</button>
+        </div>
+      </div>
+    `;
+    this.appModalEl.classList.remove('is-hidden');
+
+    const close = () => this.appModalEl.classList.add('is-hidden');
+    const input = this.appModalEl.querySelector<HTMLInputElement>('#new-folder-name-input');
+    const submit = async () => {
+      const rawName = input?.value.trim() ?? '';
+      if (!rawName) {
+        this.toast('폴더 이름을 입력해 주세요.', true);
+        input?.focus();
+        return;
+      }
+      try {
+        await this.vault.createFolder(parentId, rawName);
+        close();
+        await this.refreshExplorer();
+        this.toast(`"${rawName}" 폴더를 만들었습니다.`);
+      } catch (err) {
+        this.toast(err instanceof Error ? err.message : '폴더를 만들지 못했습니다.', true);
+      }
+    };
+    this.appModalEl.querySelector('#new-folder-close')?.addEventListener('click', close);
+    this.appModalEl.querySelector('#new-folder-cancel')?.addEventListener('click', close);
+    this.appModalEl.querySelector('#new-folder-create')?.addEventListener('click', () => void submit());
+    input?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void submit();
+      } else if (e.key === 'Escape') {
+        close();
+      }
+    });
+    input?.focus();
   }
 
   private openEntryMetaModal(entry: FileEntry): void {

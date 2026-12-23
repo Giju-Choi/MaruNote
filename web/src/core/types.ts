@@ -100,6 +100,7 @@ export interface AppSettings {
   sidebarOpen: boolean;
   sidebarTab: SidebarTab;
   activeProvider: StorageProviderId;
+  folderDoubleClick?: boolean;
 }
 
 export interface PersistedSession {

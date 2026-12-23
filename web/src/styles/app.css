@@ -707,6 +707,14 @@ textarea:focus-visible {
   flex-shrink: 0;
 }
 
+.entry-fresh-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  flex-shrink: 0;
+}
+
 .entry-remark {
   font-size: 10.5px;
   font-weight: 600;
