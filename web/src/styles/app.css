@@ -893,10 +893,82 @@ textarea:focus-visible {
   flex-shrink: 0;
 }
 
+.editor-code-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--canvas);
+  background-image: linear-gradient(
+    to right,
+    var(--chrome-alt) 46px,
+    var(--border) 46px,
+    var(--border) 47px,
+    transparent 47px
+  );
+}
+
+.editor-code-wrap.no-gutter {
+  background-image: none;
+}
+
+.editor-backdrop {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  box-sizing: border-box;
+  padding: 20px 24px 64px 58px;
+  font-family: var(--font-mono);
+  font-size: calc(14.5px * var(--doc-zoom));
+  line-height: 1.72;
+  tab-size: 4;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+  letter-spacing: 0;
+  font-variant-ligatures: none;
+  color: var(--text);
+}
+
+/* Keep glyph advance widths identical to transparent textarea (no bold/italic drift). */
+.editor-backdrop * {
+  font-weight: 400 !important;
+  font-style: normal !important;
+}
+
+.hl-line {
+  display: block;
+  position: relative;
+  min-height: 1.72em;
+}
+
+.hl-line::before {
+  content: attr(data-ln);
+  position: absolute;
+  top: 0;
+  left: -54px;
+  width: 38px;
+  height: 1.72em;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  color: var(--muted);
+  opacity: 0.68;
+  font-size: 0.8em;
+  line-height: 1;
+  user-select: none;
+  pointer-events: none;
+}
+
 .editor-textarea {
   flex: 1;
   width: 100%;
   height: 100%;
+  box-sizing: border-box;
   border: none;
   resize: none;
   outline: none;
@@ -910,8 +982,29 @@ textarea:focus-visible {
   overflow-y: auto;
 }
 
+.editor-textarea.has-backdrop {
+  position: relative;
+  z-index: 1;
+  padding: 20px 24px 64px 58px;
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+  letter-spacing: 0;
+  font-variant-ligatures: none;
+}
+
 .editor-textarea::selection {
   background: var(--selection-bg);
+}
+
+.editor-textarea.has-backdrop::selection {
+  background: var(--selection-bg);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
 }
 
 .preview-scroll {
@@ -1133,6 +1226,21 @@ textarea:focus-visible {
 .tok-number { color: var(--syn-number); }
 .tok-func { color: var(--syn-func); }
 .tok-bold { font-weight: 700; }
+
+.tok-md-heading { color: var(--accent); }
+.tok-md-punct { color: var(--muted); }
+.tok-md-bold { color: var(--syn-keyword); }
+.tok-md-italic { color: var(--syn-func); }
+.tok-md-strike { color: var(--muted); text-decoration: line-through; }
+.tok-md-mark { background: var(--highlight-bg); color: var(--highlight-fg); border-radius: 2px; }
+.tok-md-code { background: var(--inline-code-bg); color: var(--inline-code-fg); border-radius: 2px; }
+.tok-md-codeblock { color: var(--syn-string); }
+.tok-md-fence { color: var(--muted); }
+.tok-md-quote { color: var(--syn-comment); }
+.tok-md-list { color: var(--syn-number); }
+.tok-md-link { color: var(--accent); text-decoration: underline; }
+.tok-md-tag { color: var(--syn-func); }
+.tok-md-frontmatter { color: var(--muted); }
 
 /* PDF Stage */
 .pdf-stage {
@@ -1884,8 +1992,28 @@ textarea:focus-visible {
     padding: 0 9px;
   }
 
+  .editor-code-wrap {
+    background-image: linear-gradient(
+      to right,
+      var(--chrome-alt) 40px,
+      var(--border) 40px,
+      var(--border) 41px,
+      transparent 41px
+    );
+  }
+
   .editor-textarea {
     padding: 14px 16px 40px;
+  }
+
+  .editor-backdrop,
+  .editor-textarea.has-backdrop {
+    padding: 14px 16px 40px 50px;
+  }
+
+  .hl-line::before {
+    left: -46px;
+    width: 32px;
   }
 
   .preview-scroll {

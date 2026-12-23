@@ -3,6 +3,7 @@ import { importDocxBytesToMarkdown } from '../core/docxCodec';
 import { exportDocxFile, exportDocument } from '../core/exporter';
 import { getFileBadge, isDocxFilename } from '../core/fileTypes';
 import { APP_LOGO_SVG, iconSvg } from '../core/icons';
+import { highlightRawDocumentLines } from '../core/markdownHighlighter';
 import {
   computeStats,
   extractAllTags,
@@ -138,9 +139,12 @@ export class MaruNoteWebApp {
   private wysiwygEditorEl!: HTMLElement;
   private wysiwyg!: WysiwygController;
   private paneEditorEl!: HTMLElement;
+  private editorCodeWrapEl!: HTMLElement;
+  private editorBackdropEl!: HTMLElement;
   private splitDividerEl!: HTMLElement;
   private panePreviewEl!: HTMLElement;
   private editorEl!: HTMLTextAreaElement;
+  private backdropResizeObserver: ResizeObserver | null = null;
   private previewScrollEl!: HTMLElement;
   private previewContentEl!: HTMLElement;
   private pdfStageEl!: HTMLElement;
@@ -319,12 +323,15 @@ export class MaruNoteWebApp {
                 </div>
               </section>
               <section class="pane-editor" id="pane-editor" aria-label="원문 편집기">
-                <textarea
-                  id="editor-textarea"
-                  class="editor-textarea"
-                  spellcheck="false"
-                  placeholder="여기에 마크다운 문서를 작성하세요..."
-                ></textarea>
+                <div class="editor-code-wrap" id="editor-code-wrap">
+                  <div class="editor-backdrop" id="editor-backdrop" aria-hidden="true"></div>
+                  <textarea
+                    id="editor-textarea"
+                    class="editor-textarea has-backdrop"
+                    spellcheck="false"
+                    placeholder="여기에 마크다운 문서를 작성하세요..."
+                  ></textarea>
+                </div>
               </section>
               <div class="split-divider" id="split-divider"></div>
               <section class="pane-preview" id="pane-preview" aria-label="미리보기">
@@ -402,9 +409,15 @@ export class MaruNoteWebApp {
       },
     });
     this.paneEditorEl = this.q('#pane-editor');
+    this.editorCodeWrapEl = this.q('#editor-code-wrap');
+    this.editorBackdropEl = this.q('#editor-backdrop');
     this.splitDividerEl = this.q('#split-divider');
     this.panePreviewEl = this.q('#pane-preview');
     this.editorEl = this.q('#editor-textarea');
+    if (typeof ResizeObserver !== 'undefined') {
+      this.backdropResizeObserver = new ResizeObserver(() => this.syncBackdropGeometry());
+      this.backdropResizeObserver.observe(this.editorEl);
+    }
     this.previewScrollEl = this.q('#preview-scroll');
     this.previewContentEl = this.q('#preview-content');
     this.appModalEl = this.q('#app-modal');
@@ -606,6 +619,7 @@ export class MaruNoteWebApp {
       tab.dirty = tab.content !== tab.savedContent;
       if (tab.isPreview && tab.dirty) tab.isPreview = false;
       tab.tags = tab.kind === 'markdown' ? extractAllTags(tab.content) : [];
+      this.updateRawBackdrop(tab);
       this.updateCursorStatus();
       this.updateStatsStatus();
       this.renderTabs();
@@ -616,6 +630,8 @@ export class MaruNoteWebApp {
     this.editorEl.addEventListener('click', () => this.updateCursorStatus());
     this.editorEl.addEventListener('keyup', () => this.updateCursorStatus());
     this.editorEl.addEventListener('scroll', () => {
+      this.editorBackdropEl.scrollTop = this.editorEl.scrollTop;
+      this.editorBackdropEl.scrollLeft = this.editorEl.scrollLeft;
       if (this.syncingScroll || !this.settings.syncScroll) return;
       const tab = this.getActiveTab();
       if (!tab || tab.mode !== 'split') return;
@@ -637,6 +653,8 @@ export class MaruNoteWebApp {
       if (maxEd <= 0 || maxPr <= 0) return;
       this.syncingScroll = true;
       this.editorEl.scrollTop = (this.previewScrollEl.scrollTop / maxPr) * maxEd;
+      this.editorBackdropEl.scrollTop = this.editorEl.scrollTop;
+      this.editorBackdropEl.scrollLeft = this.editorEl.scrollLeft;
       requestAnimationFrame(() => {
         this.syncingScroll = false;
       });
@@ -666,6 +684,7 @@ export class MaruNoteWebApp {
         tab.dirty = tab.content !== tab.savedContent;
         if (tab.isPreview) tab.isPreview = false;
         this.editorEl.value = tab.content;
+        this.updateRawBackdrop(tab);
         this.renderPreview();
         this.renderTabs();
         this.schedulePersist();
@@ -1204,6 +1223,7 @@ export class MaruNoteWebApp {
       default:
         break;
     }
+    this.updateRawBackdrop(tab);
   }
 
   private cycleTheme(): void {
@@ -1230,6 +1250,7 @@ export class MaruNoteWebApp {
     this.settings.zoom = clamped;
     document.documentElement.style.setProperty('--doc-zoom', String(clamped));
     this.statusZoomEl.textContent = `${Math.round(clamped * 100)}%`;
+    requestAnimationFrame(() => this.syncBackdropGeometry());
     if (persist) this.schedulePersist();
   }
 
@@ -1496,11 +1517,46 @@ export class MaruNoteWebApp {
     }
     if (isWysiwyg) {
       this.wysiwyg.loadDocument(tab.tabId, tab.content);
-    } else if (tab.mode !== 'raw') {
-      this.renderPreview();
+    } else {
+      if (tab.mode !== 'read') {
+        this.updateRawBackdrop(tab);
+      }
+      if (tab.mode !== 'raw') {
+        this.renderPreview();
+      }
     }
     this.updateCursorStatus();
     this.updateStatsStatus();
+  }
+
+  private updateRawBackdrop(tab?: DocumentTabState | null): void {
+    if (this.paneEditorEl.classList.contains('is-hidden')) return;
+    const activeTab = tab ?? this.getActiveTab();
+    if (!activeTab || (activeTab.kind !== 'markdown' && activeTab.kind !== 'code')) {
+      this.editorBackdropEl.innerHTML = '';
+      this.editorEl.classList.remove('has-backdrop');
+      this.editorCodeWrapEl.classList.add('no-gutter');
+      return;
+    }
+    if (activeTab.content.length > 120_000) {
+      this.editorBackdropEl.innerHTML = '';
+      this.editorEl.classList.remove('has-backdrop');
+      this.editorCodeWrapEl.classList.add('no-gutter');
+      return;
+    }
+    this.editorEl.classList.add('has-backdrop');
+    this.editorCodeWrapEl.classList.remove('no-gutter');
+    this.editorBackdropEl.innerHTML = highlightRawDocumentLines(activeTab.content, activeTab.name, activeTab.kind);
+    this.syncBackdropGeometry();
+  }
+
+  private syncBackdropGeometry(): void {
+    if (this.paneEditorEl.classList.contains('is-hidden')) return;
+    if (this.editorEl.clientWidth > 0) {
+      this.editorBackdropEl.style.width = `${this.editorEl.clientWidth}px`;
+    }
+    this.editorBackdropEl.scrollTop = this.editorEl.scrollTop;
+    this.editorBackdropEl.scrollLeft = this.editorEl.scrollLeft;
   }
 
   private renderPreview(): void {
@@ -1587,6 +1643,7 @@ export class MaruNoteWebApp {
         if (tab.isPreview) tab.isPreview = false;
         tab.tags = extractAllTags(tab.content);
         this.editorEl.value = tab.content;
+        this.updateRawBackdrop(tab);
         this.renderDocTagBar();
         this.renderTabs();
         this.schedulePersist();
@@ -1605,6 +1662,7 @@ export class MaruNoteWebApp {
       if (tab.isPreview) tab.isPreview = false;
       tab.tags = extractAllTags(tab.content);
       this.editorEl.value = tab.content;
+      this.updateRawBackdrop(tab);
       this.renderDocTagBar();
       this.renderTabs();
       this.schedulePersist();

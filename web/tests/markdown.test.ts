@@ -182,3 +182,46 @@ describe('htmlToMarkdown WYSIWYG round-trip', () => {
     expect(html).toContain('<pre><code class="language-js">');
   });
 });
+
+describe('raw editor line-numbered syntax highlighter', () => {
+  it('highlights Markdown lines with line numbers and escapes HTML safely', async () => {
+    const { highlightRawDocumentLines } = await import('../src/core/markdownHighlighter');
+    const md = [
+      '---',
+      'tags: [테스트]',
+      '---',
+      '# 제목 텍스트',
+      '일반 ==형광펜== `코드` #태그 <script>alert(1)</script>',
+      '```sql',
+      'SELECT COUNT(*) FROM docs;',
+      '```',
+    ].join('\n');
+    const html = highlightRawDocumentLines(md, 'note.md', 'markdown');
+    expect(html).toContain('data-ln="1"');
+    expect(html).toContain('data-ln="8"');
+    expect(html).toContain('tok-md-frontmatter');
+    expect(html).toContain('tok-md-heading');
+    expect(html).toContain('tok-md-mark');
+    expect(html).toContain('tok-md-code');
+    expect(html).toContain('tok-md-tag');
+    expect(html).toContain('tok-md-codeblock');
+    expect(html).toContain('&lt;script&gt;');
+    expect(html).not.toContain('<script>');
+  });
+
+  it('keeps multiline SQL comment spans balanced per line', async () => {
+    const { highlightRawDocumentLines } = await import('../src/core/markdownHighlighter');
+    const sql = '/* 첫째 주석\n둘째 주석 */\nSELECT 1;';
+    const html = highlightRawDocumentLines(sql, 'query.sql', 'code');
+    const lines = html.match(/<div class="hl-line"[\s\S]*?<\/div>/g) ?? [];
+    expect(lines.length).toBe(3);
+    for (const line of lines) {
+      const opens = (line.match(/<span\b/g) ?? []).length;
+      const closes = (line.match(/<\/span>/g) ?? []).length;
+      expect(opens).toBe(closes);
+    }
+    expect(lines[0]).toContain('tok-comment');
+    expect(lines[1]).toContain('tok-comment');
+    expect(lines[2]).toContain('tok-keyword');
+  });
+});
