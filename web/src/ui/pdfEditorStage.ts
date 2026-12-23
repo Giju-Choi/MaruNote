@@ -4,17 +4,29 @@ import {
   PDF_COLOR_SWATCHES,
   applyPdfPageOp,
   bakePdfAnnotations,
+  extractPdfPages,
   getAnnotationBounds,
   loadPdfStyleMemory,
+  mergePdfBytes,
+  parsePageRangeSpec,
   savePdfStyleMemory,
   type PdfAnnotation,
   type PdfFontFamily,
   type PdfFreeTextAnnotation,
+  type PdfNoteAnnotation,
   type PdfPageOp,
   type PdfStyleMemory,
   type PdfTool,
 } from '../core/pdfEditor';
-import { openPdfDocument, renderPdfPageToCanvas } from '../core/pdfViewer';
+import {
+  inspectPdfTextAtRegion,
+  openPdfDocument,
+  readExistingPdfNotes,
+  renderPdfPageToCanvas,
+  searchPdfText,
+  type PdfExistingNote,
+  type PdfSearchMatch,
+} from '../core/pdfViewer';
 import type { DocumentTabState } from '../core/types';
 
 interface PdfSnapshot {
@@ -41,6 +53,7 @@ function esc(value: string): string {
 
 export interface PdfEditorStageCallbacks {
   onSaveBytes: (tab: DocumentTabState, bytes: Uint8Array) => Promise<void>;
+  onOpenExtractedPdf: (filename: string, bytes: Uint8Array) => void;
   onConvertToMarkdown: () => Promise<void>;
   onDirtyChange: () => void;
   onToast: (message: string, isError?: boolean) => void;
@@ -56,6 +69,9 @@ export class PdfEditorStage {
   private pageViewSizes = new Map<string, Map<number, { width: number; height: number }>>();
   private histories = new Map<string, PdfHistory>();
   private stampImgCache = new Map<string, HTMLImageElement>();
+  private existingNotes: PdfExistingNote[] = [];
+  private searchMatches: PdfSearchMatch[] = [];
+  private searchIdx = 0;
 
   private activeTab: DocumentTabState | null = null;
   private tool: PdfTool = 'select';
@@ -74,6 +90,10 @@ export class PdfEditorStage {
   private overlayCanvas!: HTMLCanvasElement;
   private pageLabelEl!: HTMLElement;
   private zoomLabelEl!: HTMLElement;
+  private searchBarEl!: HTMLElement;
+  private searchInputEl!: HTMLInputElement;
+  private searchMetaEl!: HTMLElement;
+  private notePopupEl!: HTMLElement;
   private toolbarBuilt = false;
   private pendingDoubleClickId: { id: string; ts: number } | null = null;
 
@@ -116,6 +136,7 @@ export class PdfEditorStage {
       { id: 'highlight', label: '형광펜', icon: 'highlight' },
       { id: 'underline', label: '밑줄', icon: 'underline' },
       { id: 'strikeout', label: '취소선', icon: 'strike' },
+      { id: 'note', label: '메모', icon: 'stickyNote' },
       { id: 'ink', label: '펜', icon: 'pen' },
       { id: 'stamp', label: '도장', icon: 'stamp' },
       { id: 'eraser', label: '지우개', icon: 'eraser' },
@@ -135,6 +156,7 @@ export class PdfEditorStage {
           <button type="button" class="small-btn" id="btn-pdf-zoom-out">-</button>
           <span class="find-meta" id="pdf-zoom-label">120%</span>
           <button type="button" class="small-btn" id="btn-pdf-zoom-in">+</button>
+          <button type="button" class="small-btn" id="btn-pdf-search" title="PDF 본문 검색 (Ctrl+F)">${iconSvg('search', 13)} 검색</button>
         </div>
         <div class="pdf-tool-group">
           ${tools
@@ -165,17 +187,29 @@ export class PdfEditorStage {
         <div class="pdf-tool-group">
           <button type="button" class="small-btn" id="btn-pdf-undo" title="실행 취소 (Ctrl+Z)">${iconSvg('undo', 14)}</button>
           <button type="button" class="small-btn" id="btn-pdf-redo" title="다시 실행 (Ctrl+Y)">${iconSvg('redo', 14)}</button>
+          <button type="button" class="small-btn" id="btn-pdf-move-l" title="페이지 앞으로 이동">◀</button>
+          <button type="button" class="small-btn" id="btn-pdf-move-r" title="페이지 뒤로 이동">▶</button>
           <button type="button" class="small-btn" id="btn-pdf-rot-l" title="왼쪽 90° 회전">${iconSvg('rotateLeft', 14)}</button>
           <button type="button" class="small-btn" id="btn-pdf-rot-r" title="오른쪽 90° 회전">${iconSvg('rotateRight', 14)}</button>
-          <button type="button" class="small-btn danger" id="btn-pdf-del-page" title="현재 페이지 삭제">페이지 삭제</button>
+          <button type="button" class="small-btn" id="btn-pdf-merge" title="다른 PDF 병합">${iconSvg('merge', 13)} 병합</button>
+          <button type="button" class="small-btn" id="btn-pdf-extract" title="페이지 범위 추출">${iconSvg('extract', 13)} 추출</button>
+          <button type="button" class="small-btn danger" id="btn-pdf-del-page" title="현재 페이지 삭제">삭제</button>
           <button type="button" class="small-btn accent" id="btn-pdf-save" title="주석·편집 반영 저장 (Ctrl+S)">PDF 저장</button>
           <button type="button" class="small-btn" id="btn-pdf-to-md">MD로 변환</button>
         </div>
+      </div>
+      <div class="find-bar is-hidden" id="pdf-search-bar">
+        <input type="search" class="find-input" id="pdf-search-input" placeholder="PDF 본문 검색..." />
+        <span class="find-meta" id="pdf-search-meta">0건</span>
+        <button type="button" class="small-btn" id="btn-pdf-search-prev">이전</button>
+        <button type="button" class="small-btn" id="btn-pdf-search-next">다음</button>
+        <button type="button" class="icon-btn" id="btn-pdf-search-close" aria-label="검색 닫기">${iconSvg('close', 16)}</button>
       </div>
       <div class="pdf-canvas-scroll">
         <div class="pdf-page-wrap" id="pdf-page-wrap">
           <canvas class="pdf-canvas" id="pdf-canvas"></canvas>
           <canvas class="pdf-overlay-canvas" id="pdf-overlay-canvas"></canvas>
+          <div class="pdf-note-popup is-hidden" id="pdf-note-popup"></div>
         </div>
       </div>
     `;
@@ -184,6 +218,10 @@ export class PdfEditorStage {
     this.overlayCanvas = this.container.querySelector('#pdf-overlay-canvas') as HTMLCanvasElement;
     this.pageLabelEl = this.container.querySelector('#pdf-page-label') as HTMLElement;
     this.zoomLabelEl = this.container.querySelector('#pdf-zoom-label') as HTMLElement;
+    this.searchBarEl = this.container.querySelector('#pdf-search-bar') as HTMLElement;
+    this.searchInputEl = this.container.querySelector('#pdf-search-input') as HTMLInputElement;
+    this.searchMetaEl = this.container.querySelector('#pdf-search-meta') as HTMLElement;
+    this.notePopupEl = this.container.querySelector('#pdf-note-popup') as HTMLElement;
 
     this.bindControls();
     this.bindCanvasPointers();
@@ -194,13 +232,46 @@ export class PdfEditorStage {
     this.container.querySelector('#btn-pdf-next')?.addEventListener('click', () => this.changePage(1));
     this.container.querySelector('#btn-pdf-zoom-out')?.addEventListener('click', () => this.changeZoom(-0.2));
     this.container.querySelector('#btn-pdf-zoom-in')?.addEventListener('click', () => this.changeZoom(0.2));
+    this.container.querySelector('#btn-pdf-search')?.addEventListener('click', () => this.openSearchBar());
     this.container.querySelector('#btn-pdf-undo')?.addEventListener('click', () => this.undo());
     this.container.querySelector('#btn-pdf-redo')?.addEventListener('click', () => this.redo());
+    this.container.querySelector('#btn-pdf-move-l')?.addEventListener('click', () => void this.runPageOp('move', undefined, -1));
+    this.container.querySelector('#btn-pdf-move-r')?.addEventListener('click', () => void this.runPageOp('move', undefined, 1));
     this.container.querySelector('#btn-pdf-rot-l')?.addEventListener('click', () => void this.runPageOp('rotate', -90));
     this.container.querySelector('#btn-pdf-rot-r')?.addEventListener('click', () => void this.runPageOp('rotate', 90));
+    this.container.querySelector('#btn-pdf-merge')?.addEventListener('click', () => this.runMergePicker());
+    this.container.querySelector('#btn-pdf-extract')?.addEventListener('click', () => this.openExtractModal());
     this.container.querySelector('#btn-pdf-del-page')?.addEventListener('click', () => void this.runPageOp('delete'));
     this.container.querySelector('#btn-pdf-save')?.addEventListener('click', () => void this.saveCurrent());
     this.container.querySelector('#btn-pdf-to-md')?.addEventListener('click', () => void this.cb.onConvertToMarkdown());
+
+    this.searchInputEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (this.searchMatches.length === 0 || this.searchInputEl.dataset.lastQuery !== this.searchInputEl.value) {
+          void this.runSearch(this.searchInputEl.value);
+        } else {
+          this.stepSearch(e.shiftKey ? -1 : 1);
+        }
+      } else if (e.key === 'Escape') {
+        this.closeSearchBar();
+      }
+    });
+    this.container.querySelector('#btn-pdf-search-prev')?.addEventListener('click', () => {
+      if (this.searchInputEl.dataset.lastQuery !== this.searchInputEl.value) {
+        void this.runSearch(this.searchInputEl.value);
+      } else {
+        this.stepSearch(-1);
+      }
+    });
+    this.container.querySelector('#btn-pdf-search-next')?.addEventListener('click', () => {
+      if (this.searchInputEl.dataset.lastQuery !== this.searchInputEl.value) {
+        void this.runSearch(this.searchInputEl.value);
+      } else {
+        this.stepSearch(1);
+      }
+    });
+    this.container.querySelector('#btn-pdf-search-close')?.addEventListener('click', () => this.closeSearchBar());
 
     this.container.querySelectorAll<HTMLButtonElement>('[data-pdf-tool]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -241,6 +312,90 @@ export class PdfEditorStage {
     });
   }
 
+  public openSearchBar(): void {
+    this.buildDom();
+    this.searchBarEl.classList.remove('is-hidden');
+    this.searchInputEl.focus();
+    this.searchInputEl.select();
+  }
+
+  private closeSearchBar(): void {
+    this.searchBarEl.classList.add('is-hidden');
+    this.searchMatches = [];
+    this.searchIdx = 0;
+    this.redrawOverlay();
+  }
+
+  private async runSearch(query: string): Promise<void> {
+    if (!this.pdfDocCache) return;
+    const clean = query.trim();
+    this.searchInputEl.dataset.lastQuery = query;
+    if (!clean) {
+      this.searchMatches = [];
+      this.searchMetaEl.textContent = '0건';
+      this.redrawOverlay();
+      return;
+    }
+    this.searchMatches = await searchPdfText(this.pdfDocCache.proxy, clean);
+    this.searchIdx = 0;
+    if (this.searchMatches.length === 0) {
+      this.searchMetaEl.textContent = '0건';
+      this.cb.onToast('일치하는 PDF 텍스트가 없습니다.');
+      this.redrawOverlay();
+      return;
+    }
+    this.searchMetaEl.textContent = `1 / ${this.searchMatches.length}`;
+    const first = this.searchMatches[0];
+    if (this.activeTab && first.page !== this.activeTab.pdfPage) {
+      this.activeTab.pdfPage = first.page;
+      await this.render(this.activeTab);
+    } else {
+      this.redrawOverlay();
+    }
+  }
+
+  private stepSearch(delta: 1 | -1): void {
+    if (this.searchMatches.length === 0 || !this.activeTab) return;
+    this.searchIdx = (this.searchIdx + delta + this.searchMatches.length) % this.searchMatches.length;
+    this.searchMetaEl.textContent = `${this.searchIdx + 1} / ${this.searchMatches.length}`;
+    const hit = this.searchMatches[this.searchIdx];
+    if (hit.page !== this.activeTab.pdfPage) {
+      this.activeTab.pdfPage = hit.page;
+      void this.render(this.activeTab);
+    } else {
+      this.redrawOverlay();
+    }
+  }
+
+  private hideNotePopup(): void {
+    if (this.notePopupEl) this.notePopupEl.classList.add('is-hidden');
+  }
+
+  private showNotePopup(
+    note: { x: number; y: number; width: number; height: number; author: string; text: string },
+    editable?: PdfNoteAnnotation,
+  ): void {
+    const zoom = this.activeTab?.pdfZoom || 1;
+    const left = Math.max(8, Math.min((note.x + note.width + 6) * zoom, this.overlayCanvas.clientWidth - 230));
+    const top = Math.max(8, note.y * zoom);
+    this.notePopupEl.style.left = `${left}px`;
+    this.notePopupEl.style.top = `${top}px`;
+    this.notePopupEl.innerHTML = `
+      <div class="pdf-note-popup-head">
+        <strong>${esc(note.author)}</strong>
+        <button type="button" class="entry-act-btn" id="pdf-np-close" style="width:20px;height:20px;">×</button>
+      </div>
+      <div class="pdf-note-popup-body">${esc(note.text).replace(/\n/g, '<br/>')}</div>
+      ${editable ? `<div style="text-align:right;margin-top:6px;"><button type="button" class="small-btn" id="pdf-np-edit" style="height:22px;font-size:11px;">수정</button></div>` : ''}
+    `;
+    this.notePopupEl.classList.remove('is-hidden');
+    this.notePopupEl.querySelector('#pdf-np-close')?.addEventListener('click', () => this.hideNotePopup());
+    this.notePopupEl.querySelector('#pdf-np-edit')?.addEventListener('click', () => {
+      this.hideNotePopup();
+      if (editable) this.openNoteModal(editable);
+    });
+  }
+
   private persistStyle(): void {
     const key = this.activeTab ? `${this.activeTab.provider}:${this.activeTab.name}` : 'default';
     savePdfStyleMemory(key, this.style);
@@ -275,8 +430,12 @@ export class PdfEditorStage {
 
     const changedTab = this.activeTab?.tabId !== tab.tabId;
     this.activeTab = tab;
+    this.hideNotePopup();
     if (changedTab) {
       this.selectedId = null;
+      this.searchMatches = [];
+      this.searchIdx = 0;
+      this.searchBarEl.classList.add('is-hidden');
       this.style = loadPdfStyleMemory(`${tab.provider}:${tab.name}`);
       this.syncToolbarUi();
     } else {
@@ -314,6 +473,13 @@ export class PdfEditorStage {
       sizeMap.set(tab.pdfPage, { width: vp1.width, height: vp1.height });
 
       await renderPdfPageToCanvas(proxy, tab.pdfPage, this.baseCanvas, tab.pdfZoom);
+      if (token !== this.renderToken) return;
+
+      try {
+        this.existingNotes = await readExistingPdfNotes(proxy, tab.pdfPage);
+      } catch {
+        this.existingNotes = [];
+      }
       if (token !== this.renderToken) return;
 
       this.syncOverlaySize();
@@ -427,11 +593,38 @@ export class PdfEditorStage {
     void this.render(tab);
   }
 
-  private async runPageOp(type: 'rotate' | 'delete', deltaDeg?: 90 | -90): Promise<void> {
+  private async runPageOp(
+    type: 'rotate' | 'delete' | 'move',
+    deltaDeg?: 90 | -90,
+    direction?: -1 | 1,
+  ): Promise<void> {
     const tab = this.activeTab;
     if (!tab || !tab.pdfBytes) return;
     if (type === 'delete' && !window.confirm(`현재 ${tab.pdfPage}페이지를 삭제할까요?`)) return;
     try {
+      const total = this.pdfDocCache?.proxy.numPages ?? 1;
+      if (type === 'move') {
+        const dir = direction ?? 1;
+        const targetPage = tab.pdfPage + dir;
+        if (targetPage < 1 || targetPage > total) return;
+        this.pushHistory();
+        const oldPage = tab.pdfPage;
+        const nextBytes = await applyPdfPageOp(tab.pdfBytes, { type: 'move', page: oldPage, direction: dir });
+        if (tab.pdfAnnotations) {
+          tab.pdfAnnotations = tab.pdfAnnotations.map((a) =>
+            a.page === oldPage ? { ...a, page: targetPage } : a.page === targetPage ? { ...a, page: oldPage } : a,
+          );
+        }
+        tab.pdfPage = targetPage;
+        tab.pdfBytes = nextBytes;
+        tab.dirty = true;
+        this.selectedId = null;
+        this.cb.onDirtyChange();
+        await this.render(tab);
+        this.cb.onToast(`${oldPage}페이지를 ${targetPage}페이지 위치로 이동했습니다.`);
+        return;
+      }
+
       this.pushHistory();
       const op: PdfPageOp =
         type === 'rotate'
@@ -454,6 +647,75 @@ export class PdfEditorStage {
     } catch (err) {
       this.cb.onToast(err instanceof Error ? err.message : '페이지 작업에 실패했습니다.', true);
     }
+  }
+
+  private runMergePicker(): void {
+    const tab = this.activeTab;
+    if (!tab || !tab.pdfBytes) return;
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = '.pdf,application/pdf';
+    inp.multiple = true;
+    inp.onchange = async () => {
+      const files = Array.from(inp.files ?? []);
+      if (files.length === 0 || !tab.pdfBytes) return;
+      try {
+        this.pushHistory();
+        const extraBytes = await Promise.all(
+          files.map(async (f) => new Uint8Array(await f.arrayBuffer())),
+        );
+        const merged = await mergePdfBytes(tab.pdfBytes, extraBytes);
+        tab.pdfBytes = merged;
+        tab.dirty = true;
+        this.cb.onDirtyChange();
+        await this.render(tab);
+        this.cb.onToast(`${files.length}개 PDF를 뒤에 병합했습니다. 저장(Ctrl+S)하여 반영하세요.`);
+      } catch (err) {
+        this.cb.onToast(err instanceof Error ? err.message : 'PDF 병합에 실패했습니다.', true);
+      }
+    };
+    inp.click();
+  }
+
+  private openExtractModal(): void {
+    const tab = this.activeTab;
+    if (!tab || !tab.pdfBytes || !this.pdfDocCache) return;
+    const total = this.pdfDocCache.proxy.numPages;
+    const modal = this.cb.modalEl;
+    modal.innerHTML = `
+      <div class="modal-card" style="max-width:400px;">
+        <div class="modal-header">
+          <h2 class="modal-title">${iconSvg('extract', 17)} PDF 페이지 추출</h2>
+          <button type="button" class="icon-btn" id="ext-close" aria-label="닫기">${iconSvg('close', 16)}</button>
+        </div>
+        <div class="modal-body">
+          <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">전체 <strong>${total}페이지</strong> 중 새 PDF로 추출할 범위를 입력하세요.</div>
+          <input type="text" class="cloud-key-input" id="ext-range-input" value="${tab.pdfPage}" placeholder="예: 1-3, 5" />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="small-btn" id="ext-cancel">취소</button>
+          <button type="button" class="small-btn accent" id="ext-ok">추출해서 열기</button>
+        </div>
+      </div>
+    `;
+    modal.classList.remove('is-hidden');
+    const close = () => modal.classList.add('is-hidden');
+    modal.querySelector('#ext-close')?.addEventListener('click', close);
+    modal.querySelector('#ext-cancel')?.addEventListener('click', close);
+    modal.querySelector('#ext-ok')?.addEventListener('click', async () => {
+      const spec = (modal.querySelector('#ext-range-input') as HTMLInputElement)?.value ?? '';
+      try {
+        const pages = parsePageRangeSpec(spec, total);
+        const extracted = await extractPdfPages(tab.pdfBytes!, pages);
+        const stem = tab.name.replace(/\.pdf$/i, '');
+        const outName = `${stem}_p${spec.replace(/[^\d,-]/g, '').replace(/,/g, '_')}.pdf`;
+        this.cb.onOpenExtractedPdf(outName, extracted);
+        close();
+        this.cb.onToast(`"${outName}" (${pages.length}페이지)을 새 탭으로 열었습니다.`);
+      } catch (err) {
+        this.cb.onToast(err instanceof Error ? err.message : 'PDF 추출에 실패했습니다.', true);
+      }
+    });
   }
 
   public async saveCurrent(): Promise<void> {
@@ -516,6 +778,7 @@ export class PdfEditorStage {
       }
 
       if (this.tool === 'select') {
+        this.hideNotePopup();
         if (this.selectedId) {
           const cur = tab.pdfAnnotations.find((a) => a.id === this.selectedId && a.page === tab.pdfPage);
           if (cur && this.isOnSeHandle(cur, pt)) {
@@ -535,17 +798,24 @@ export class PdfEditorStage {
         if (hit) {
           const now = Date.now();
           if (
-            hit.type === 'freetext' &&
+            (hit.type === 'freetext' || hit.type === 'note') &&
             this.pendingDoubleClickId &&
             this.pendingDoubleClickId.id === hit.id &&
             now - this.pendingDoubleClickId.ts < 380
           ) {
             this.pendingDoubleClickId = null;
-            this.openFreeTextModal(hit);
+            if (hit.type === 'freetext') void this.openFreeTextModal(hit);
+            else this.openNoteModal(hit);
             return;
           }
           this.pendingDoubleClickId = { id: hit.id, ts: now };
           this.selectedId = hit.id;
+          if (hit.type === 'note') {
+            this.showNotePopup(
+              { x: hit.x, y: hit.y, width: hit.width, height: hit.height, author: '메모', text: hit.text },
+              hit,
+            );
+          }
           this.pushHistory();
           const clone: PdfAnnotation = hit.type === 'ink'
             ? { ...hit, points: hit.points.map((p) => ({ ...p })) }
@@ -554,9 +824,29 @@ export class PdfEditorStage {
           this.overlayCanvas.setPointerCapture(e.pointerId);
           this.redrawOverlay();
         } else {
+          // Check existing Desktop PDF /Text notes
+          const existingHit = this.existingNotes.find(
+            (n) => pt.x >= n.x - 4 && pt.x <= n.x + n.width + 4 && pt.y >= n.y - 4 && pt.y <= n.y + n.height + 4,
+          );
+          if (existingHit) {
+            this.showNotePopup({
+              x: existingHit.x,
+              y: existingHit.y,
+              width: existingHit.width,
+              height: existingHit.height,
+              author: existingHit.author,
+              text: existingHit.contents,
+            });
+          }
           this.selectedId = null;
           this.redrawOverlay();
         }
+        return;
+      }
+
+      if (this.tool === 'note') {
+        this.hideNotePopup();
+        this.openNoteModal(undefined, { x: pt.x, y: pt.y });
         return;
       }
 
@@ -664,7 +954,7 @@ export class PdfEditorStage {
       if (this.tool === 'freetext' || this.tool === 'replace') {
         const boxW = w >= 20 ? w : 180;
         const boxH = h >= 14 ? h : 44;
-        this.openFreeTextModal(undefined, {
+        void this.openFreeTextModal(undefined, {
           x,
           y,
           width: boxW,
@@ -712,8 +1002,64 @@ export class PdfEditorStage {
     ctx.clearRect(0, 0, this.overlayCanvas.width / dpr, this.overlayCanvas.height / dpr);
 
     const anns = (tab.pdfAnnotations ?? []).filter((a) => a.page === tab.pdfPage);
+
+    // Search match highlights
+    this.searchMatches.forEach((m, idx) => {
+      if (m.page !== tab.pdfPage) return;
+      ctx.save();
+      ctx.fillStyle = idx === this.searchIdx ? '#F97316' : '#FACC15';
+      ctx.globalAlpha = idx === this.searchIdx ? 0.45 : 0.28;
+      ctx.fillRect(m.x * zoom, m.y * zoom, m.width * zoom, m.height * zoom);
+      if (idx === this.searchIdx) {
+        ctx.globalAlpha = 0.9;
+        ctx.strokeStyle = '#EA580C';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(m.x * zoom, m.y * zoom, m.width * zoom, m.height * zoom);
+      }
+      ctx.restore();
+    });
+
+    // Existing Desktop PDF /Text sticky note icons
+    for (const en of this.existingNotes) {
+      ctx.save();
+      const x = en.x * zoom;
+      const y = en.y * zoom;
+      const w = Math.max(20, en.width * zoom);
+      const h = Math.max(20, en.height * zoom);
+      ctx.fillStyle = 'rgba(254, 240, 138, 0.85)';
+      ctx.strokeStyle = '#B45309';
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+      ctx.beginPath();
+      ctx.moveTo(x + w * 0.22, y + h * 0.35);
+      ctx.lineTo(x + w * 0.78, y + h * 0.35);
+      ctx.moveTo(x + w * 0.22, y + h * 0.62);
+      ctx.lineTo(x + w * 0.66, y + h * 0.62);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     for (const ann of anns) {
-      if (ann.type === 'highlight') {
+      if (ann.type === 'note') {
+        ctx.save();
+        const x = ann.x * zoom;
+        const y = ann.y * zoom;
+        const w = ann.width * zoom;
+        const h = ann.height * zoom;
+        ctx.fillStyle = ann.color || '#FACC15';
+        ctx.strokeStyle = '#92400E';
+        ctx.lineWidth = 1.4;
+        ctx.fillRect(x, y, w, h);
+        ctx.strokeRect(x, y, w, h);
+        ctx.beginPath();
+        ctx.moveTo(x + w * 0.2, y + h * 0.35);
+        ctx.lineTo(x + w * 0.8, y + h * 0.35);
+        ctx.moveTo(x + w * 0.2, y + h * 0.62);
+        ctx.lineTo(x + w * 0.68, y + h * 0.62);
+        ctx.stroke();
+        ctx.restore();
+      } else if (ann.type === 'highlight') {
         ctx.save();
         ctx.fillStyle = ann.color;
         ctx.globalAlpha = 0.35;
@@ -835,19 +1181,37 @@ export class PdfEditorStage {
     }
   }
 
-  private openFreeTextModal(
+  private async openFreeTextModal(
     existing?: PdfFreeTextAnnotation,
     createRect?: { x: number; y: number; width: number; height: number; redactBg: boolean },
-  ): void {
+  ): Promise<void> {
     const tab = this.activeTab;
     if (!tab || !tab.pdfAnnotations) return;
     const isEdit = Boolean(existing);
-    const initText = existing?.text ?? '';
-    const initSize = existing?.fontSize ?? this.style.fontSize;
-    const initFam = existing?.fontFamily ?? this.style.fontFamily;
-    const initBold = existing?.bold ?? this.style.bold;
-    const initColor = existing?.color ?? this.style.color;
     const initRedact = existing?.redactBg ?? createRect?.redactBg ?? false;
+
+    let detectedHint = '';
+    let initText = existing?.text ?? '';
+    let initSize = existing?.fontSize ?? this.style.fontSize;
+    let initFam = existing?.fontFamily ?? this.style.fontFamily;
+    let initBold = existing?.bold ?? this.style.bold;
+    const initColor = existing?.color ?? this.style.color;
+
+    if (!isEdit && createRect && this.pdfDocCache) {
+      try {
+        const detected = await inspectPdfTextAtRegion(this.pdfDocCache.proxy, tab.pdfPage, createRect);
+        if (detected) {
+          initSize = detected.fontSize;
+          initFam = detected.fontFamily;
+          initBold = detected.bold;
+          if (initRedact && detected.text) initText = detected.text;
+          const famLabel = detected.fontFamily === 'serif' ? '명조' : detected.fontFamily === 'mono' ? '고정폭' : '고딕';
+          detectedHint = `<div class="pdf-style-pill">원본 스타일 감지: ${famLabel} · ${detected.fontSize}pt${detected.bold ? ' · 굵게' : ''}</div>`;
+        }
+      } catch {
+        // Fallback silently to remembered style
+      }
+    }
 
     const modal = this.cb.modalEl;
     modal.innerHTML = `
@@ -857,6 +1221,7 @@ export class PdfEditorStage {
           <button type="button" class="icon-btn" id="pdf-dlg-close" aria-label="닫기">${iconSvg('close', 16)}</button>
         </div>
         <div class="modal-body">
+          ${detectedHint}
           <textarea class="cloud-key-input" id="pdf-dlg-text" rows="4" placeholder="추가할 텍스트를 입력하세요 (한글 지원)..." style="resize:vertical;">${esc(initText)}</textarea>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center;">
             <select class="pdf-select" id="pdf-dlg-fam">
@@ -944,6 +1309,91 @@ export class PdfEditorStage {
           color,
           redactBg,
           bgColor: '#FFFFFF',
+        });
+        this.selectedId = id;
+      }
+      this.tool = 'select';
+      tab.dirty = true;
+      this.cb.onDirtyChange();
+      this.syncToolbarUi();
+      this.redrawOverlay();
+      close();
+    });
+  }
+
+  private openNoteModal(
+    existing?: PdfNoteAnnotation,
+    createPt?: { x: number; y: number },
+  ): void {
+    const tab = this.activeTab;
+    if (!tab || !tab.pdfAnnotations) return;
+    const isEdit = Boolean(existing);
+    const initText = existing?.text ?? '';
+    const initColor = existing?.color ?? '#FACC15';
+
+    const modal = this.cb.modalEl;
+    modal.innerHTML = `
+      <div class="modal-card" style="max-width:400px;">
+        <div class="modal-header">
+          <h2 class="modal-title">${iconSvg('stickyNote', 16)} ${isEdit ? '스티커 메모 수정' : '스티커 메모 추가'}</h2>
+          <button type="button" class="icon-btn" id="note-dlg-close" aria-label="닫기">${iconSvg('close', 16)}</button>
+        </div>
+        <div class="modal-body">
+          <textarea class="cloud-key-input" id="pdf-note-text" rows="4" placeholder="메모 내용을 입력하세요 (한글 지원)..." style="resize:vertical;">${esc(initText)}</textarea>
+          <div style="display:flex;align-items:center;gap:8px;margin-top:8px;">
+            <span style="font-size:12px;color:var(--muted);">색상</span>
+            <input type="color" id="pdf-note-color" value="${initColor}" style="width:32px;height:26px;border:none;background:none;padding:0;" />
+          </div>
+        </div>
+        <div class="modal-footer">
+          ${isEdit ? `<button type="button" class="small-btn danger" id="note-dlg-del" style="margin-right:auto;">삭제</button>` : ''}
+          <button type="button" class="small-btn" id="note-dlg-cancel">취소</button>
+          <button type="button" class="small-btn accent" id="note-dlg-ok">저장</button>
+        </div>
+      </div>
+    `;
+    modal.classList.remove('is-hidden');
+    const txtEl = modal.querySelector<HTMLTextAreaElement>('#pdf-note-text');
+    txtEl?.focus();
+
+    const close = () => modal.classList.add('is-hidden');
+    modal.querySelector('#note-dlg-close')?.addEventListener('click', close);
+    modal.querySelector('#note-dlg-cancel')?.addEventListener('click', close);
+    modal.querySelector('#note-dlg-del')?.addEventListener('click', () => {
+      if (existing) {
+        this.pushHistory();
+        tab.pdfAnnotations = tab.pdfAnnotations!.filter((a) => a.id !== existing.id);
+        this.selectedId = null;
+        tab.dirty = true;
+        this.cb.onDirtyChange();
+        this.redrawOverlay();
+      }
+      close();
+    });
+    modal.querySelector('#note-dlg-ok')?.addEventListener('click', () => {
+      const text = (txtEl?.value ?? '').trim();
+      const color = (modal.querySelector('#pdf-note-color') as HTMLInputElement)?.value || '#FACC15';
+      if (!text) {
+        this.cb.onToast('메모 내용을 입력해 주세요.', true);
+        return;
+      }
+      this.pushHistory();
+      if (existing) {
+        existing.text = text;
+        existing.color = color;
+        this.selectedId = existing.id;
+      } else if (createPt) {
+        const id = `pdf-note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        tab.pdfAnnotations!.push({
+          id,
+          type: 'note',
+          page: tab.pdfPage,
+          x: createPt.x,
+          y: createPt.y,
+          width: 26,
+          height: 26,
+          text,
+          color,
         });
         this.selectedId = id;
       }

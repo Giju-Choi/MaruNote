@@ -1,6 +1,13 @@
-import { PDFDocument } from 'pdf-lib';
+import { PDFArray, PDFDocument, PDFName } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
-import { applyPdfPageOp, bakePdfAnnotations, type PdfAnnotation } from '../src/core/pdfEditor';
+import {
+  applyPdfPageOp,
+  bakePdfAnnotations,
+  extractPdfPages,
+  mergePdfBytes,
+  parsePageRangeSpec,
+  type PdfAnnotation,
+} from '../src/core/pdfEditor';
 
 async function createSampleTwoPagePdf(): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
@@ -28,7 +35,29 @@ describe('pdfEditor page operations & annotation baking', () => {
     await expect(applyPdfPageOp(deleted, { type: 'delete', page: 1 })).rejects.toThrow();
   });
 
-  it('bakes ASCII freetext with redaction bg, highlight, underline, strikeout, and ink strokes into valid PDF', async () => {
+  it('parses page ranges, merges PDFs, and extracts selected pages', async () => {
+    expect(parsePageRangeSpec('1-3, 5, 2', 6)).toEqual([1, 2, 3, 5]);
+    expect(parsePageRangeSpec('3-1', 4)).toEqual([3, 2, 1]);
+    expect(() => parsePageRangeSpec('', 3)).toThrow();
+    expect(() => parsePageRangeSpec('1-5', 3)).toThrow();
+
+    const two = await createSampleTwoPagePdf();
+    const oneDoc = await PDFDocument.create();
+    oneDoc.addPage([500, 700]);
+    const one = await oneDoc.save();
+
+    const merged = await mergePdfBytes(two, [one]);
+    const mergedDoc = await PDFDocument.load(merged);
+    expect(mergedDoc.getPageCount()).toBe(3);
+
+    const extracted = await extractPdfPages(merged, [3, 1]);
+    const extDoc = await PDFDocument.load(extracted);
+    expect(extDoc.getPageCount()).toBe(2);
+    expect(extDoc.getPage(0).getWidth()).toBe(500);
+    expect(extDoc.getPage(1).getWidth()).toBe(400);
+  });
+
+  it('bakes ASCII freetext with redaction bg, highlight, underline, strikeout, sticky note, and ink strokes into valid PDF', async () => {
     const base = await createSampleTwoPagePdf();
     const annotations: PdfAnnotation[] = [
       {
@@ -47,6 +76,7 @@ describe('pdfEditor page operations & annotation baking', () => {
         redactBg: true,
         bgColor: '#FFFFFF',
       },
+      { id: 'n1', type: 'note', page: 1, x: 250, y: 60, width: 26, height: 26, text: '한글 스티커 메모', color: '#FACC15' },
       { id: 'h1', type: 'highlight', page: 1, x: 40, y: 120, width: 120, height: 18, color: '#FACC15' },
       { id: 'u1', type: 'underline', page: 1, x: 40, y: 150, width: 120, height: 16, color: '#2563EB' },
       { id: 's1', type: 'strikeout', page: 1, x: 40, y: 180, width: 120, height: 16, color: '#DC2626' },
@@ -67,5 +97,12 @@ describe('pdfEditor page operations & annotation baking', () => {
     const reloaded = await PDFDocument.load(out);
     expect(reloaded.getPageCount()).toBe(2);
     expect(out.byteLength).toBeGreaterThan(base.byteLength);
+
+    const annots = reloaded.context.lookupMaybe(
+      reloaded.getPage(0).node.get(PDFName.of('Annots')),
+      PDFArray,
+    );
+    expect(annots).toBeDefined();
+    expect(annots?.size()).toBeGreaterThanOrEqual(1);
   });
 });

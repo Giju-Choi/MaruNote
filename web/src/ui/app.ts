@@ -413,6 +413,14 @@ export class MaruNoteWebApp {
         const provider = this.providers[tab.provider];
         await provider.saveFile(tab.fileId, bytes, 'application/pdf');
       },
+      onOpenExtractedPdf: (filename, bytes) => {
+        this.openFileContentAsTab(
+          'local',
+          this.local.rootId,
+          { id: `pdf-ext-${Date.now()}`, name: filename, mimeType: 'application/pdf', kind: 'pdf', bytes },
+          `로컬/${filename} (추출됨)`,
+        );
+      },
       onConvertToMarkdown: async () => this.convertActivePdfToMarkdown(),
       onDirtyChange: () => this.renderTabs(),
       onToast: (msg, isErr) => this.toast(msg, isErr),
@@ -1186,6 +1194,11 @@ export class MaruNoteWebApp {
   }
 
   private toggleFindBar(force?: boolean): void {
+    const tab = this.getActiveTab();
+    if (tab?.kind === 'pdf' && force !== false) {
+      this.pdfEditorStage.openSearchBar();
+      return;
+    }
     const show = force ?? this.findBarEl.classList.contains('is-hidden');
     this.findBarEl.classList.toggle('is-hidden', !show);
     if (show) {

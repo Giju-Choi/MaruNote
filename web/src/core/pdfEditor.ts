@@ -10,6 +10,7 @@ export type PdfTool =
   | 'highlight'
   | 'underline'
   | 'strikeout'
+  | 'note'
   | 'ink'
   | 'stamp'
   | 'eraser';
@@ -44,6 +45,18 @@ export interface PdfMarkAnnotation {
   color: string;
 }
 
+export interface PdfNoteAnnotation {
+  id: string;
+  type: 'note';
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  text: string;
+  color: string;
+}
+
 export interface PdfInkPoint {
   x: number;
   y: number;
@@ -72,6 +85,7 @@ export interface PdfStampAnnotation {
 export type PdfAnnotation =
   | PdfFreeTextAnnotation
   | PdfMarkAnnotation
+  | PdfNoteAnnotation
   | PdfInkAnnotation
   | PdfStampAnnotation;
 
@@ -299,13 +313,93 @@ function wrapAsciiText(text: string, maxCharsPerLine: number): string[] {
   return result;
 }
 
+export function parsePageRangeSpec(spec: string, totalPages: number): number[] {
+  const clean = spec.trim();
+  if (!clean) {
+    throw new Error('추출할 페이지 번호를 입력해 주세요. (예: 1-3, 5)');
+  }
+  const seen = new Set<number>();
+  const result: number[] = [];
+  for (const part of clean.split(',')) {
+    const token = part.trim();
+    if (!token) continue;
+    const rangeMatch = token.match(/^(\d+)\s*-\s*(\d+)$/);
+    if (rangeMatch) {
+      const start = Number.parseInt(rangeMatch[1], 10);
+      const end = Number.parseInt(rangeMatch[2], 10);
+      if (start < 1 || end < 1 || start > totalPages || end > totalPages) {
+        throw new Error(`페이지 범위(${token})가 전체 페이지(1~${totalPages})를 벗어납니다.`);
+      }
+      const step = start <= end ? 1 : -1;
+      for (let p = start; step === 1 ? p <= end : p >= end; p += step) {
+        if (!seen.has(p)) {
+          seen.add(p);
+          result.push(p);
+        }
+      }
+      continue;
+    }
+    if (/^\d+$/.test(token)) {
+      const p = Number.parseInt(token, 10);
+      if (p < 1 || p > totalPages) {
+        throw new Error(`페이지 번호(${p})가 전체 페이지(1~${totalPages})를 벗어납니다.`);
+      }
+      if (!seen.has(p)) {
+        seen.add(p);
+        result.push(p);
+      }
+      continue;
+    }
+    throw new Error(`올바르지 않은 페이지 형식입니다: "${token}"`);
+  }
+  if (result.length === 0) {
+    throw new Error('추출할 페이지 번호를 입력해 주세요. (예: 1-3, 5)');
+  }
+  return result;
+}
+
+export async function mergePdfBytes(
+  baseBytes: Uint8Array,
+  extraBytesList: Uint8Array[],
+): Promise<Uint8Array> {
+  const { PDFDocument } = await import('pdf-lib');
+  const merged = await PDFDocument.load(baseBytes);
+  for (const extra of extraBytesList) {
+    const src = await PDFDocument.load(extra);
+    const indices = src.getPageIndices();
+    const copied = await merged.copyPages(src, indices);
+    copied.forEach((p) => merged.addPage(p));
+  }
+  return merged.save();
+}
+
+export async function extractPdfPages(bytes: Uint8Array, pages: number[]): Promise<Uint8Array> {
+  if (pages.length === 0) {
+    throw new Error('추출할 페이지가 없습니다.');
+  }
+  const { PDFDocument } = await import('pdf-lib');
+  const src = await PDFDocument.load(bytes);
+  const total = src.getPageCount();
+  const zeroBased = pages.map((p) => {
+    if (p < 1 || p > total) {
+      throw new Error(`페이지 번호(${p})가 전체 페이지(1~${total})를 벗어납니다.`);
+    }
+    return p - 1;
+  });
+  const out = await PDFDocument.create();
+  const copied = await out.copyPages(src, zeroBased);
+  copied.forEach((p) => out.addPage(p));
+  return out.save();
+}
+
 export async function bakePdfAnnotations(
   bytes: Uint8Array,
   annotations: PdfAnnotation[],
   pageViewSizes?: Map<number, { width: number; height: number }>,
 ): Promise<Uint8Array> {
   if (annotations.length === 0) return bytes.slice();
-  const { PDFDocument, StandardFonts, BlendMode, rgb } = await import('pdf-lib');
+  const { PDFDocument, StandardFonts, BlendMode, PDFArray, PDFHexString, PDFName, rgb } =
+    await import('pdf-lib');
   const doc = await PDFDocument.load(bytes);
 
   const fontCache = new Map<string, Awaited<ReturnType<typeof doc.embedFont>>>();
@@ -431,6 +525,46 @@ export async function bakePdfAnnotations(
           page.drawImage(embedded, { x: px, y: py, width: pw, height: ph });
         }
       }
+    } else if (ann.type === 'note') {
+      const c = parseHexColor(ann.color || '#FACC15');
+      const { px, py, pw, ph } = toPdfRect(ann.x, ann.y, ann.width, ann.height);
+      page.drawRectangle({
+        x: px,
+        y: py,
+        width: pw,
+        height: ph,
+        color: rgb(c.r, c.g, c.b),
+        borderColor: rgb(0.45, 0.35, 0.05),
+        borderWidth: 1,
+      });
+      page.drawLine({
+        start: { x: px + pw * 0.2, y: py + ph * 0.65 },
+        end: { x: px + pw * 0.8, y: py + ph * 0.65 },
+        thickness: 1,
+        color: rgb(0.35, 0.28, 0.08),
+      });
+      page.drawLine({
+        start: { x: px + pw * 0.2, y: py + ph * 0.42 },
+        end: { x: px + pw * 0.72, y: py + ph * 0.42 },
+        thickness: 1,
+        color: rgb(0.35, 0.28, 0.08),
+      });
+      const annotDict = doc.context.obj({
+        Type: 'Annot',
+        Subtype: 'Text',
+        Rect: [px, py, px + pw, py + ph],
+        Contents: PDFHexString.fromText(ann.text),
+        T: PDFHexString.fromText('Maru Note'),
+        Name: 'Note',
+        C: [c.r, c.g, c.b],
+      });
+      const annotRef = doc.context.register(annotDict);
+      let annotsArr = doc.context.lookupMaybe(page.node.get(PDFName.of('Annots')), PDFArray);
+      if (!annotsArr) {
+        annotsArr = doc.context.obj([]);
+        page.node.set(PDFName.of('Annots'), annotsArr);
+      }
+      annotsArr.push(annotRef);
     }
   }
 
