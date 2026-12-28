@@ -18,8 +18,8 @@ class DocImportError(RuntimeError):
 
 
 MARKDOWN_EXTENSIONS = {".md", ".markdown", ".mdown", ".mkd", ".mdx"}
-CODE_TEXT_EXTENSIONS = {".sql", ".py", ".bat", ".cmd"}
-CODE_EXT_TO_LANG = {".sql": "sql", ".py": "python", ".bat": "batch", ".cmd": "batch"}
+CODE_TEXT_EXTENSIONS = {".sql", ".py", ".bat", ".cmd", ".json"}
+CODE_EXT_TO_LANG = {".sql": "sql", ".py": "python", ".bat": "batch", ".cmd": "batch", ".json": "json"}
 NATIVE_TEXT_EXTENSIONS = MARKDOWN_EXTENSIONS | {".txt"} | CODE_TEXT_EXTENSIONS
 CONVERTIBLE_EXTENSIONS = {".pdf", ".docx", ".html", ".htm", ".csv", ".tsv"}
 ALL_OPEN_EXTENSIONS = NATIVE_TEXT_EXTENSIONS | CONVERTIBLE_EXTENSIONS

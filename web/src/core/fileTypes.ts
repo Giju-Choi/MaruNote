@@ -47,6 +47,7 @@ export function isSupportedFilename(filename: string, mimeType = ''): boolean {
   if (
     mimeType === 'application/pdf' ||
     mimeType === DOCX_MIME ||
+    mimeType === 'application/json' ||
     mimeType === 'text/markdown' ||
     mimeType === 'text/plain'
   ) {

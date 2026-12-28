@@ -47,10 +47,10 @@ _SQL_SECTION_RE = re.compile(r"^\s*--\s*(?:===+|---+|##+)\s*(.+?)\s*(?:===+|---+
 
 
 def extract_code_toc(text: str, lang: str) -> list[TocEntry]:
-    """Extract lightweight outline entries for Python, SQL, or Windows Batch."""
+    """Extract lightweight outline entries for Python, SQL, Windows Batch, or JSON."""
     entries: list[TocEntry] = []
     norm = (lang or "").strip().lower()
-    if norm not in ("python", "sql", "batch"):
+    if norm not in ("python", "sql", "batch", "json"):
         return entries
 
     for idx, line in enumerate((text or "").splitlines()):
@@ -83,6 +83,16 @@ def extract_code_toc(text: str, lang: str) -> list[TocEntry]:
             m_lbl = re.match(r"^:([A-Za-z0-9_.-]+)\b", stripped)
             if m_lbl:
                 entries.append(TocEntry(level=1, title=f":{m_lbl.group(1)}", block_number=idx))
+        elif norm == "json":
+            if len(entries) >= 200:
+                break
+            m_key = re.match(r'^(\s*)"((?:\\.|[^"\\])+)"\s*:', line)
+            if m_key:
+                indent_len = len(m_key.group(1).replace("\t", "  "))
+                if indent_len <= 2:
+                    entries.append(TocEntry(level=1, title=m_key.group(2), block_number=idx))
+                elif indent_len <= 4:
+                    entries.append(TocEntry(level=2, title=m_key.group(2), block_number=idx))
     return entries
 
 
@@ -220,7 +230,7 @@ class DocumentTab(QWidget):
         return self._non_markdown
 
     def is_code_file(self) -> bool:
-        return self.code_language in ("sql", "python", "batch")
+        return self.code_language in ("sql", "python", "batch", "json")
 
     def _update_tag_bar_visibility(self) -> None:
         self.tag_bar.setVisible((not self._non_markdown) and (not self._tag_bar_focus_hidden))
@@ -361,7 +371,7 @@ class DocumentTab(QWidget):
             self._sync_tag_bar()
 
     def set_code_language(self, lang: str) -> None:
-        norm = lang if lang in ("sql", "python", "batch") else ""
+        norm = lang if lang in ("sql", "python", "batch", "json") else ""
         self.code_language = norm
         if norm:
             self._non_markdown = True

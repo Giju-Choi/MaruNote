@@ -839,7 +839,7 @@ class ComparePickerDialog(QDialog):
             self,
             "비교할 파일 선택",
             self._default_dir,
-            "텍스트 / 코드 / 마크다운 (*.md *.markdown *.mdown *.mkd *.mdx *.txt *.sql *.py *.bat *.cmd);;"
+            "텍스트 / 코드 / 마크다운 (*.md *.markdown *.mdown *.mkd *.mdx *.txt *.sql *.py *.bat *.cmd *.json);;"
             "모든 파일 (*.*)",
         )
         if not path_str:

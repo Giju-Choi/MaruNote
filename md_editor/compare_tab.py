@@ -1815,7 +1815,7 @@ class CompareTab(QWidget):
             self,
             "비교할 파일 선택",
             start_dir,
-            "텍스트 / 코드 / 마크다운 (*.md *.markdown *.mdown *.mkd *.mdx *.txt *.sql *.py *.bat *.cmd);;"
+            "텍스트 / 코드 / 마크다운 (*.md *.markdown *.mdown *.mkd *.mdx *.txt *.sql *.py *.bat *.cmd *.json);;"
             "모든 파일 (*.*)",
         )
         if not path_str:
@@ -1884,7 +1884,7 @@ class CompareTab(QWidget):
                 self,
                 "수정본 다른 이름으로 사본 저장",
                 str(default_p),
-                "모든 지원 파일 (*.md *.txt *.sql *.py *.bat *.cmd);;모든 파일 (*.*)",
+                "모든 지원 파일 (*.md *.txt *.sql *.py *.bat *.cmd *.json);;모든 파일 (*.*)",
             )
             if not path_str:
                 return False
@@ -1923,7 +1923,7 @@ class CompareTab(QWidget):
                 self,
                 "비교 문서 저장",
                 str(default_p),
-                "모든 지원 파일 (*.md *.txt *.sql *.py *.bat *.cmd);;모든 파일 (*.*)",
+                "모든 지원 파일 (*.md *.txt *.sql *.py *.bat *.cmd *.json);;모든 파일 (*.*)",
             )
             if not path_str:
                 return False

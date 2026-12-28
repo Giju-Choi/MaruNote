@@ -75,6 +75,7 @@
               <uap:FileType>.txt</uap:FileType>
               <uap:FileType>.sql</uap:FileType>
               <uap:FileType>.py</uap:FileType>
+              <uap:FileType>.json</uap:FileType>
             </uap:SupportedFileTypes>
           </uap:FileTypeAssociation>
         </uap:Extension>

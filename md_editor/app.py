@@ -635,7 +635,7 @@ class MainWindow(QMainWindow):
         self.status_mode_label = QLabel("모드: 위지윅 편집")
         self.status_stats_label = QLabel("글자: 0 (공백 제외 0) | 단어: 0 | 줄: 0 | 읽기: 0분")
         self.status_msg_label = QLabel(
-            "드래그 앤 드롭으로 .md · .txt · .sql · .py · .bat · .pdf · .docx · .html · .csv 파일을 열 수 있습니다"
+            "드래그 앤 드롭으로 .md · .txt · .sql · .py · .bat · .json · .pdf · .docx · .html · .csv 파일을 열 수 있습니다"
         )
         self.status_msg_label.setTextFormat(Qt.TextFormat.PlainText)
 
@@ -1360,6 +1360,8 @@ class MainWindow(QMainWindow):
                 kind_label = "Python"
             elif tab.code_language == "batch":
                 kind_label = "배치 스크립트"
+            elif tab.code_language == "json":
+                kind_label = "JSON"
             else:
                 kind_label = "텍스트"
             if tab.mode == "read":
@@ -2037,11 +2039,11 @@ class MainWindow(QMainWindow):
         start_dir = str(cur.parent) if cur else str(Path.home())
         paths, _ = QFileDialog.getOpenFileNames(
             self,
-            "문서 열기 (MD · TXT · SQL · Python · BAT · PDF · Word · HTML · CSV)",
+            "문서 열기 (MD · TXT · SQL · Python · BAT · JSON · PDF · Word · HTML · CSV)",
             start_dir,
-            "지원 문서 (*.md *.markdown *.mdown *.mkd *.mdx *.txt *.sql *.py *.bat *.cmd *.pdf *.docx *.html *.htm *.csv *.tsv);;"
+            "지원 문서 (*.md *.markdown *.mdown *.mkd *.mdx *.txt *.sql *.py *.bat *.cmd *.json *.pdf *.docx *.html *.htm *.csv *.tsv);;"
             "Markdown 파일 (*.md *.markdown *.mdown *.mkd *.mdx);;"
-            "코드 파일 — SQL / Python / BAT (*.sql *.py *.bat *.cmd);;"
+            "코드 파일 — SQL / Python / BAT / JSON (*.sql *.py *.bat *.cmd *.json);;"
             "PDF 문서 (*.pdf);;"
             "텍스트 파일 (*.txt);;"
             "Word / HTML / 표 (*.docx *.html *.htm *.csv *.tsv);;"
@@ -2830,13 +2832,14 @@ class MainWindow(QMainWindow):
         )
         path_str, selected_filter = QFileDialog.getSaveFileName(
             self,
-            "다른 이름으로 저장 (MD · TXT · SQL · Python · BAT · PDF · Word)",
+            "다른 이름으로 저장 (MD · TXT · SQL · Python · BAT · JSON · PDF · Word)",
             str(default_path),
             "Markdown 파일 (*.md);;"
             "텍스트 파일 (*.txt);;"
             "SQL 스크립트 (*.sql);;"
             "Python 파일 (*.py);;"
             "배치 스크립트 (*.bat *.cmd);;"
+            "JSON 파일 (*.json);;"
             "PDF 문서 (*.pdf);;"
             "Word 문서 (*.docx);;"
             "모든 파일 (*.*)",
@@ -2854,6 +2857,8 @@ class MainWindow(QMainWindow):
                 target = target.with_suffix(".py")
             elif "*.bat" in selected_filter or "*.cmd" in selected_filter:
                 target = target.with_suffix(".bat")
+            elif "*.json" in selected_filter:
+                target = target.with_suffix(".json")
             elif "*.pdf" in selected_filter:
                 target = target.with_suffix(".pdf")
             elif "*.docx" in selected_filter:
@@ -2864,6 +2869,8 @@ class MainWindow(QMainWindow):
                 target = target.with_suffix(".py")
             elif target_tab.code_language == "batch":
                 target = target.with_suffix(".bat")
+            elif target_tab.code_language == "json":
+                target = target.with_suffix(".json")
             else:
                 target = target.with_suffix(".md")
         return self._write_tab_to_path(target_tab, target)
@@ -3292,7 +3299,7 @@ class MainWindow(QMainWindow):
             "<p>• 위지윅 편집 / 원문(MD) / 좌우 분할 / 읽기 전용 & 집중 모드(F11)<br>"
             "• 하단 멀티 탭, 태그 클릭 단일 미리보기·고정, 세션 복원, 외부 변경 감지<br>"
             "• 좌우 파일 비교 · 원문↔수정본 SSD 임시저장 · 공백/&lt;br&gt; 선택 적용<br>"
-            "• PDF 직접 뷰어·주석·페이지 편집 · 변환(.md) 및 .sql · .py · .bat · Word 지원</p>"
+            "• PDF 직접 뷰어·주석·페이지 편집 · 변환(.md) 및 .sql · .py · .bat · .json · Word 지원</p>"
             f'<p>GitHub: <a href="{repo_url}">{repo_url}</a><br>'
             f'개인정보 처리방침: <a href="{__privacy_url__}">PRIVACY.md</a></p>',
         )

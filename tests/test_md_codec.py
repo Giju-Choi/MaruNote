@@ -1110,6 +1110,68 @@ def test_batch_syntax_highlighting_toc_and_crlf_cp949_roundtrip(tmp_path):
     assert "마루노트".encode("cp949") in raw
 
 
+def test_json_syntax_highlighting_toc_and_encoding_roundtrip(tmp_path):
+    import json
+    from md_editor.code_highlighter import tokenize_code_line
+    from md_editor.doc_importer import (
+        ALL_OPEN_EXTENSIONS,
+        CODE_EXT_TO_LANG,
+        CODE_TEXT_EXTENSIONS,
+        read_text_with_meta,
+        write_text_with_meta,
+    )
+    from md_editor.document_tab import extract_code_toc
+
+    assert ".json" in CODE_TEXT_EXTENSIONS
+    assert CODE_EXT_TO_LANG[".json"] == "json"
+    assert ".json" in ALL_OPEN_EXTENSIONS
+
+    def _kinds(line: str) -> list[tuple[str, str]]:
+        return [(line[s : s + l], k) for s, l, k in tokenize_code_line(line, "json")]
+
+    line_str = '  "name": "마루 노트", // not-a-comment'
+    toks = _kinds(line_str)
+    assert ('"name"', "func") in toks
+    assert ('"마루 노트"', "string") in toks
+
+    line_num = '  "score": -42.5, "exp": 1e3, "ok": true, "bad": false, "empty": null'
+    toks_num = _kinds(line_num)
+    assert ('"score"', "func") in toks_num
+    assert ("-42.5", "number") in toks_num
+    assert ("1e3", "number") in toks_num
+    assert ("true", "keyword") in toks_num
+    assert ("false", "keyword") in toks_num
+    assert ("null", "keyword") in toks_num
+
+    src = (
+        "{\r\n"
+        '  "app": "Maru Note",\r\n'
+        '  "settings": {\r\n'
+        '    "theme": "dark",\r\n'
+        '    "enabled": true\r\n'
+        "  }\r\n"
+        "}\r\n"
+    )
+    toc = extract_code_toc(src, "json")
+    assert [(e.level, e.title, e.block_number) for e in toc] == [
+        (1, "app", 1),
+        (1, "settings", 2),
+        (2, "theme", 3),
+        (2, "enabled", 4),
+    ]
+
+    p = tmp_path / "config.json"
+    p.write_bytes(src.encode("utf-8"))
+    text, enc, eol = read_text_with_meta(p)
+    assert enc == "utf-8"
+    assert eol == "\r\n"
+    updated = text.replace('"dark"', '"라이트"')
+    write_text_with_meta(p, updated, enc, eol)
+    raw = p.read_bytes()
+    assert b"\r\n" in raw
+    assert json.loads(raw.decode("utf-8"))["settings"]["theme"] == "라이트"
+
+
 def test_pdf_page_range_parser_and_bytes_to_markdown():
     import pymupdf
     import pytest
@@ -1320,7 +1382,7 @@ def test_msix_manifest_compliance_and_license_files():
         for ft in mroot.findall(".//uap:FileType", ns)
         if ft.text
     }
-    assert {".md", ".markdown", ".mdown", ".mdx", ".pdf", ".txt", ".sql", ".py"} <= ftas
+    assert {".md", ".markdown", ".mdown", ".mdx", ".pdf", ".txt", ".sql", ".py", ".json"} <= ftas
     assert ".bat" not in ftas
     assert ".cmd" not in ftas
 

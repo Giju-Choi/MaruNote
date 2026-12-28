@@ -214,6 +214,7 @@ _LANG_ALIASES = {
     "bat": "batch",
     "cmd": "batch",
     "dosbatch": "batch",
+    "jsonc": "json",
     "powershell": "bash",
     "ps1": "bash",
     "cpp": "c",
@@ -225,6 +226,37 @@ _LANG_ALIASES = {
     "cs": "c",
     "csharp": "c",
 }
+
+_JSON_TOKEN_RE = re.compile(
+    r'(?P<string>"(?:\\.|[^"\\])*")'
+    r"|(?P<number>(?<![A-Za-z0-9_])-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)"
+    r"|(?P<bool>\b(?:true|false|null)\b)"
+)
+
+
+def _tokenize_json_line(line: str) -> list[tuple[int, int, str]]:
+    if not line:
+        return []
+    tokens: list[tuple[int, int, str]] = []
+    n = len(line)
+    for m in _JSON_TOKEN_RE.finditer(line):
+        start, end = m.span()
+        length = end - start
+        if length <= 0:
+            continue
+        kind = m.lastgroup
+        if kind == "string":
+            idx = end
+            while idx < n and line[idx] in " \t":
+                idx += 1
+            tok_kind = "func" if idx < n and line[idx] == ":" else "string"
+            tokens.append((start, length, tok_kind))
+        elif kind == "number":
+            tokens.append((start, length, "number"))
+        elif kind == "bool":
+            tokens.append((start, length, "keyword"))
+    return tokens
+
 
 _PY_TOKEN_RE = re.compile(
     r'(?P<string>(?:[rRbBuUfF]{1,2})?(?:"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'))'
@@ -266,8 +298,8 @@ def tokenize_code_line(line: str, lang: str = "") -> list[tuple[int, int, str]]:
     if norm_lang == "batch":
         return _tokenize_batch_line(line)
     if norm_lang == "json":
-        keywords: set[str] = {"true", "false", "null"}
-    elif norm_lang in _LANG_KEYWORDS:
+        return _tokenize_json_line(line)
+    if norm_lang in _LANG_KEYWORDS:
         keywords = _LANG_KEYWORDS[norm_lang]
     else:
         keywords = set(_COMMON_KEYWORDS) | _LANG_KEYWORDS["python"] | _LANG_KEYWORDS["js"]

@@ -2181,6 +2181,64 @@ def test_bat_cmd_files_open_highlight_toc_and_preserve_encoding(qapp, tmp_path):
         _close_cleanly(win)
 
 
+def test_json_file_open_highlight_toc_edit_save_and_compare(qapp, tmp_path):
+    import json
+    from md_editor.compare_tab import _syntax_for_path
+    from md_editor.icons import file_ext_icon_spec
+
+    json_path = tmp_path / "data.json"
+    initial = {
+        "app": "마루 노트",
+        "version": 1.11,
+        "options": {"theme": "light", "autoSave": True},
+    }
+    json_path.write_text(json.dumps(initial, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    assert file_ext_icon_spec(json_path)[0] == "file_json"
+    assert _syntax_for_path(json_path) == "json"
+
+    win = _make_window(tmp_path)
+    try:
+        assert win.open_file(json_path)
+        QApplication.processEvents()
+        tab = win.current_tab
+        assert tab.is_non_markdown()
+        assert tab.is_code_file()
+        assert tab.code_language == "json"
+        assert win.btn_mode_raw.isHidden()
+        assert win.btn_mode_split.isHidden()
+        assert tab.tag_bar.isHidden()
+        assert "JSON 편집" in win.status_mode_label.text()
+
+        # TOC lists top-level and nested keys
+        toc_titles = [
+            win.toc_panel.list_widget.item(i).text()
+            for i in range(win.toc_panel.list_widget.count())
+        ]
+        assert any("app" in t for t in toc_titles)
+        assert any("options" in t for t in toc_titles)
+        assert any("theme" in t for t in toc_titles)
+
+        # Read mode sets read-only and updates status label
+        win.set_mode("read")
+        QApplication.processEvents()
+        assert tab.raw_editor.isReadOnly()
+        assert "JSON 읽기 전용" in win.status_mode_label.text()
+
+        # Edit mode allows modifying and saving valid JSON
+        win.set_mode("wysiwyg")
+        QApplication.processEvents()
+        assert not tab.raw_editor.isReadOnly()
+        updated_text = tab.raw_editor.toPlainText().replace('"light"', '"dark"')
+        tab.raw_editor.setPlainText(updated_text)
+        assert win.save_file() is True
+        reloaded = json.loads(json_path.read_text(encoding="utf-8"))
+        assert reloaded["options"]["theme"] == "dark"
+        assert reloaded["app"] == "마루 노트"
+    finally:
+        _close_cleanly(win)
+
+
 def test_pdf_direct_viewer_annotations_pages_save_undo_search_and_session(qapp, tmp_path):
     import pymupdf
     from md_editor.settings_manager import SettingsManager

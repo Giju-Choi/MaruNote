@@ -356,6 +356,12 @@ ICONS: dict[str, str] = {
         '<polyline points="7.5 13 10.5 15.2 7.5 17.5"/>'
         '<line x1="12" y1="17.5" x2="16.5" y2="17.5"/>'
     ),
+    "file_json": (
+        '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>'
+        '<polyline points="14 2 14 8 20 8"/>'
+        '<path d="M10.2 11.5c-1 0-1.2.6-1.2 1.3v.9c0 .5-.4.9-.9.9.5 0 .9.4.9.9v.9c0 .7.2 1.3 1.2 1.3"/>'
+        '<path d="M13.8 11.5c1 0 1.2.6 1.2 1.3v.9c0 .5.4.9.9.9-.5 0-.9.4-.9.9v.9c0 .7-.2 1.3-1.2 1.3"/>'
+    ),
     "pointer": (
         '<path d="M5 3l14 9-6.2 1.8L10 20 5 3z"/>'
     ),
@@ -498,6 +504,8 @@ def file_ext_icon_spec(path_or_ext: str | Path, is_dark: bool = False) -> tuple[
         return "file_py", "#FACC15" if is_dark else "#CA8A04"
     if suffix in (".bat", ".cmd"):
         return "file_bat", "#34D399" if is_dark else "#059669"
+    if suffix == ".json":
+        return "file_json", "#F59E0B" if is_dark else "#D97706"
     return "file_text", "#60A5FA" if is_dark else "#2563EB"
 
 

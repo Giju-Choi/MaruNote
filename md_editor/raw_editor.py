@@ -50,7 +50,7 @@ class MarkdownSyntaxHighlighter(QSyntaxHighlighter):
 
     def set_language(self, language: str) -> None:
         norm = (language or "markdown").strip().lower()
-        if norm not in ("sql", "python", "batch", "plain"):
+        if norm not in ("sql", "python", "batch", "json", "plain"):
             norm = "markdown"
         if norm == self._language:
             return
@@ -139,7 +139,7 @@ class MarkdownSyntaxHighlighter(QSyntaxHighlighter):
         if self._language == "plain":
             self.setCurrentBlockState(self.STATE_NORMAL)
             return
-        if self._language in ("sql", "python", "batch"):
+        if self._language in ("sql", "python", "batch", "json"):
             tokens, next_state = tokenize_code_line_stateful(
                 text, self._language, self.previousBlockState()
             )
