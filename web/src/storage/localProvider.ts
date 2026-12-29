@@ -238,11 +238,45 @@ export class LocalProvider implements StorageProvider {
     };
   }
 
-  async createFile(_parentId: string, name: string, content: string): Promise<FileEntry> {
+  hasDirectoryHandle(folderId?: string): boolean {
+    const targetId = !folderId || folderId === 'root' ? this.currentDirId : folderId;
+    return Boolean(this.records.get(targetId)?.dirHandle);
+  }
+
+  async createFile(parentId: string, name: string, content: string): Promise<FileEntry> {
     const cleanName = name.trim() || '새 문서.md';
+    const targetId = (!parentId || parentId === 'root') && this.currentDirId !== 'root' ? this.currentDirId : parentId;
+    const dirRec = this.records.get(targetId);
+
+    if (dirRec?.dirHandle) {
+      try {
+        const handle = await dirRec.dirHandle.getFileHandle(cleanName, { create: true });
+        const writable = await handle.createWritable();
+        await writable.write(content);
+        await writable.close();
+        const childId = `local-file-${targetId}-${handle.name}`;
+        const entry: FileEntry = {
+          id: childId,
+          name: handle.name,
+          isFolder: false,
+          provider: 'local',
+          parentId: targetId,
+          path: `${dirRec.entry.path}/${handle.name}`,
+          mimeType: getMimeTypeForFilename(handle.name),
+          modifiedAt: new Date().toISOString(),
+        };
+        this.records.set(childId, { entry, fileHandle: handle });
+        return entry;
+      } catch {
+        // Fallback to save picker or download if browser blocks direct write
+      }
+    }
+
     const win = window as WinWithFsAccess;
     if (typeof win.showSaveFilePicker === 'function') {
-      const handle = await win.showSaveFilePicker({ suggestedName: cleanName });
+      const pickerOpts: Record<string, unknown> = { suggestedName: cleanName };
+      if (dirRec?.dirHandle) pickerOpts.startIn = dirRec.dirHandle;
+      const handle = await win.showSaveFilePicker(pickerOpts);
       const writable = await handle.createWritable();
       await writable.write(content);
       await writable.close();
@@ -252,8 +286,8 @@ export class LocalProvider implements StorageProvider {
         name: handle.name,
         isFolder: false,
         provider: 'local',
-        parentId: this.rootId,
-        path: `로컬/${handle.name}`,
+        parentId: targetId || this.rootId,
+        path: `${dirRec?.entry.path ?? '로컬'}/${handle.name}`,
         mimeType: getMimeTypeForFilename(handle.name),
         modifiedAt: new Date().toISOString(),
       };

@@ -1157,7 +1157,9 @@ class PdfTab(QWidget):
         self.display_name_override: Optional[str] = None
         self.suggested_save_path: Optional[Path] = None
         self.is_dirty: bool = False
+        self.is_preview: bool = False
         self.is_sample: bool = False
+        self.default_save_dir_getter: Optional[Callable[[], Optional[Path]]] = None
         self.mode: str = "pdf"
         self.code_language: str = ""
         self.file_encoding: str = "binary"
@@ -1307,11 +1309,22 @@ class PdfTab(QWidget):
         return "제목 없음.pdf"
 
     def tab_label(self) -> str:
-        prefix = "*" if self.is_dirty else ""
+        if self.is_dirty:
+            prefix = "*"
+        elif self.is_preview:
+            prefix = "[미리보기] "
+        else:
+            prefix = ""
         return f"{prefix}{self.display_title()}"
 
     def tooltip_text(self) -> str:
         loc = str(self.file_path) if self.file_path else "저장되지 않은 PDF"
+        if self.is_preview:
+            return (
+                f"[미리보기] {loc}\n"
+                f"PDF 페이지: {self.page_count()}페이지 · 주석: {self.total_annotation_count()}개\n"
+                "더블클릭하거나 '열기'·'탭에 고정'·편집 시 탭에 고정됩니다"
+            )
         return (
             f"{loc}\n"
             f"PDF 페이지: {self.page_count()}페이지 · 주석: {self.total_annotation_count()}개"
@@ -1322,9 +1335,14 @@ class PdfTab(QWidget):
 
     def set_dirty(self, dirty: bool) -> None:
         val = bool(dirty)
+        was_preview = self.is_preview
+        if val and self.is_preview:
+            self.is_preview = False
         if val != self.is_dirty:
             self.is_dirty = val
             self.dirty_changed.emit(val)
+        elif was_preview and not self.is_preview:
+            self.dirty_changed.emit(self.is_dirty)
 
     def active_editor(self) -> "PdfTab":
         return self
@@ -1373,6 +1391,7 @@ class PdfTab(QWidget):
             "kind": "pdf",
             "file_path": str(self.file_path),
             "current_page": self._current_page,
+            "is_preview": bool(self.is_preview and not self.is_dirty),
         }
 
     # ------------------------------------------------------------------
@@ -1710,7 +1729,7 @@ class PdfTab(QWidget):
     # Loading, Reloading & Saving
     # ------------------------------------------------------------------
 
-    def load_pdf(self, file_path: str | Path) -> None:
+    def load_pdf(self, file_path: str | Path, is_preview: bool = False) -> None:
         p = Path(file_path).resolve()
         raw = p.read_bytes()
         doc = pymupdf.open(stream=raw, filetype="pdf")
@@ -1735,6 +1754,7 @@ class PdfTab(QWidget):
         self._pending_image = None
         self._current_page = 0
         self.set_dirty(False)
+        self.is_preview = bool(is_preview)
         self.refresh_disk_signature()
         self._rebuild_page_widgets()
         self._sync_nav_and_undo_controls()
@@ -1743,7 +1763,7 @@ class PdfTab(QWidget):
         if self.file_path is None or not self.file_path.exists():
             return False
         prev_page = self._current_page
-        self.load_pdf(self.file_path)
+        self.load_pdf(self.file_path, is_preview=self.is_preview)
         self.jump_to_page(min(prev_page, max(0, self.page_count() - 1)))
         self.status_message.emit(f"PDF 다시 불러옴: {self.file_path.name}")
         return True
@@ -1763,16 +1783,22 @@ class PdfTab(QWidget):
             return False
         self.file_path = resolved
         self.suggested_save_path = resolved
+        self.is_preview = False
         self.refresh_disk_signature()
         self.set_dirty(False)
         self.file_saved.emit(str(resolved))
         self.status_message.emit(f"PDF 저장 완료: {resolved}")
         return True
 
-    def save_pdf_as(self) -> bool:
+    def save_pdf_as(self, default_dir: Optional[Path] = None) -> bool:
         if self._doc is None:
             return False
-        default_path = str(self.file_path or self.suggested_save_path or (Path.home() / self.display_title()))
+        save_dir = default_dir or (self.default_save_dir_getter() if self.default_save_dir_getter else None)
+        if save_dir is not None and save_dir.exists() and save_dir.is_dir():
+            default_name = self.file_path.name if self.file_path is not None else self.display_title()
+            default_path = str(save_dir / default_name)
+        else:
+            default_path = str(self.file_path or self.suggested_save_path or (Path.home() / self.display_title()))
         path_str, _ = QFileDialog.getSaveFileName(
             self,
             "PDF 다른 이름으로 저장",
@@ -2803,7 +2829,11 @@ class PdfTab(QWidget):
             QMessageBox.warning(self, "페이지 범위 오류", str(exc))
             return
 
-        base_dir = Path(self.effective_base_dir() or Path.home())
+        save_dir = self.default_save_dir_getter() if self.default_save_dir_getter else None
+        if save_dir is not None and save_dir.exists() and save_dir.is_dir():
+            base_dir = save_dir
+        else:
+            base_dir = Path(self.effective_base_dir() or Path.home())
         stem = self.file_path.stem if self.file_path else "extracted"
         target_str, _ = QFileDialog.getSaveFileName(
             self,

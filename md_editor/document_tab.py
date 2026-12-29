@@ -132,6 +132,7 @@ class DocumentTab(QWidget):
 
         self.file_path: Optional[Path] = None
         self.suggested_save_path: Optional[Path] = None
+        self.source_import_path: Optional[Path] = None
         self.display_name_override: Optional[str] = None
         self.is_sample: bool = False
         self.is_preview: bool = False
@@ -422,6 +423,8 @@ class DocumentTab(QWidget):
                 return f"[미리보기] {base}\n더블클릭하거나 '열기'·'탭에 고정'·편집 시 탭에 고정됩니다"
             return base
         if self.suggested_save_path is not None:
+            if self.is_preview:
+                return f"[미리보기] {self.display_title()} (저장 예정: {self.suggested_save_path})\n더블클릭하거나 '열기'·'탭에 고정'·편집 시 탭에 고정됩니다"
             return f"{self.display_title()} (저장 예정: {self.suggested_save_path})"
         return self.display_title()
 
@@ -662,6 +665,7 @@ class DocumentTab(QWidget):
         mark_dirty: bool = False,
         file_encoding: str = "utf-8",
         file_line_ending: str = "\n",
+        source_import_path: Optional[Path] = None,
     ) -> None:
         ext = file_path.suffix.lower() if file_path is not None else ""
         lang = CODE_EXT_TO_LANG.get(ext, "") if file_path is not None else ""
@@ -670,9 +674,12 @@ class DocumentTab(QWidget):
 
         self.file_path = file_path
         self.suggested_save_path = suggested_save_path
+        self.source_import_path = source_import_path
         self.display_name_override = display_override
         self.is_sample = is_sample
-        self.is_preview = bool(is_preview and not mark_dirty and file_path is not None)
+        self.is_preview = bool(
+            is_preview and not mark_dirty and (file_path is not None or suggested_save_path is not None)
+        )
         self.code_language = lang
         self._non_markdown = not is_md
         self.file_encoding = (file_encoding or "utf-8").lower()

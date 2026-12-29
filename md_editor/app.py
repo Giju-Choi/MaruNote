@@ -343,7 +343,7 @@ class MainWindow(QMainWindow):
         self.btn_pin_preview.setObjectName("PreviewPinBtn")
         self.btn_pin_preview.setText("탭에 고정")
         self.btn_pin_preview.setToolTip(
-            "현재 미리보기 탭을 고정하여 다음 클릭 시 덮어쓰지 않도록 유지합니다 (탭 더블클릭으로도 고정 가능)"
+            "현재 미리보기 탭을 고정합니다 (폴더/태그 더블클릭 · '열기' · 탭 더블클릭 · 편집 시 자동 고정)"
         )
         self.btn_pin_preview.clicked.connect(lambda: self.pin_preview_tab())
         self.btn_pin_preview.hide()
@@ -884,7 +884,7 @@ class MainWindow(QMainWindow):
     # Multi-Tab Management & Context Menu
     # ------------------------------------------------------------------
 
-    def _create_tab(self, activate: bool = True) -> DocumentTab:
+    def _build_document_tab(self) -> DocumentTab:
         tab = DocumentTab(
             palette=self._palette,
             typo=self._typo,
@@ -905,6 +905,44 @@ class MainWindow(QMainWindow):
         tab.tags_changed.connect(self._on_document_tags_changed)
         if self._is_focus_mode:
             tab.set_tag_bar_focus_hidden(True)
+        return tab
+
+    def _replace_tab_widget(self, replace_idx: int, new_tab) -> int:
+        old_tab = self._tabs[replace_idx]
+        was_current = self.tab_bar.currentIndex() == replace_idx
+        self._tabs[replace_idx] = new_tab
+        self.tab_bar.blockSignals(True)
+        self.tabs_stack.removeWidget(old_tab)
+        self.tabs_stack.addWidget(new_tab)
+        self.tab_bar.removeTab(replace_idx)
+        idx = self.tab_bar.insertTab(replace_idx, new_tab.tab_label())
+        self.tab_bar.setTabToolTip(idx, new_tab.tooltip_text())
+        if was_current:
+            self.tab_bar.setCurrentIndex(idx)
+            self.tabs_stack.setCurrentWidget(new_tab)
+        self.tab_bar.blockSignals(False)
+        old_tab.deleteLater()
+        return idx
+
+    def _default_save_directory(self) -> Optional[Path]:
+        folder = self.toc_panel.current_folder()
+        if folder is not None and folder.exists() and folder.is_dir():
+            return folder
+        return None
+
+    def _refresh_sidebar_folder_if_matches(self, saved_path: Optional[Path]) -> None:
+        if saved_path is None:
+            return
+        cur = self.toc_panel.current_folder()
+        if cur is not None:
+            try:
+                if saved_path.resolve().parent == cur.resolve():
+                    self.toc_panel.refresh_folder()
+            except OSError:
+                pass
+
+    def _create_tab(self, activate: bool = True) -> DocumentTab:
+        tab = self._build_document_tab()
 
         self._tabs.append(tab)
         self.tabs_stack.addWidget(tab)
@@ -952,20 +990,14 @@ class MainWindow(QMainWindow):
                         size=14,
                     ),
                 )
-                is_tab_preview = bool(
-                    not getattr(tab, "is_pdf_tab", False) and getattr(tab, "is_preview", False)
-                )
+                is_tab_preview = bool(getattr(tab, "is_preview", False))
                 self.tab_bar.setTabTextColor(
                     idx, QColor(self._palette.muted) if is_tab_preview else QColor()
                 )
 
         if self._tabs and tab is self.current_tab:
             name = tab.display_title()
-            is_preview = bool(
-                not tab.is_compare_tab
-                and not getattr(tab, "is_pdf_tab", False)
-                and getattr(tab, "is_preview", False)
-            )
+            is_preview = bool(not tab.is_compare_tab and getattr(tab, "is_preview", False))
             self.file_title_label.setText(f"[미리보기] {name}" if is_preview else name)
             self.dirty_badge.setVisible(tab.is_dirty)
             if hasattr(self, "btn_pin_preview"):
@@ -978,11 +1010,10 @@ class MainWindow(QMainWindow):
         for tab in self._tabs:
             self._sync_tab_header_and_title(tab)
 
-    def _find_reusable_preview_tab(self) -> Optional[DocumentTab]:
+    def _find_reusable_preview_tab(self):
         for tab in self._tabs:
             if (
                 not tab.is_compare_tab
-                and not getattr(tab, "is_pdf_tab", False)
                 and getattr(tab, "is_preview", False)
                 and not tab.is_dirty
             ):
@@ -994,14 +1025,14 @@ class MainWindow(QMainWindow):
         if (
             target_tab is None
             or target_tab.is_compare_tab
-            or getattr(target_tab, "is_pdf_tab", False)
             or not getattr(target_tab, "is_preview", False)
         ):
             return False
         target_tab.is_preview = False
         self._sync_tab_header_and_title(target_tab)
-        if target_tab.file_path is not None:
-            self.settings.add_recent_file(target_tab.file_path)
+        recent_target = target_tab.file_path or getattr(target_tab, "source_import_path", None)
+        if recent_target is not None:
+            self.settings.add_recent_file(recent_target)
             self._rebuild_recent_menu()
         if self.settings.get("restore_session", True):
             self._session_save_timer.start()
@@ -1190,7 +1221,7 @@ class MainWindow(QMainWindow):
             act_rename.triggered.connect(lambda: self._prompt_rename_tab(idx))
             menu.addSeparator()
 
-        if not tab.is_compare_tab and not tab.is_pdf_tab and getattr(tab, "is_preview", False):
+        if not tab.is_compare_tab and getattr(tab, "is_preview", False):
             menu.addAction("미리보기 탭 고정", lambda t=tab: self.pin_preview_tab(t))
             menu.addSeparator()
 
@@ -1737,7 +1768,8 @@ class MainWindow(QMainWindow):
                     fp = Path(fp_str)
                     if fp.exists() and fp.is_file():
                         pg = int(item.get("current_page", 0) or 0)
-                        if self.open_pdf_tab(fp, initial_page=pg, activate=False):
+                        pdf_preview = bool(item.get("is_preview", False))
+                        if self.open_pdf_tab(fp, initial_page=pg, activate=False, preview=pdf_preview):
                             restored_count += 1
                 continue
 
@@ -2062,10 +2094,28 @@ class MainWindow(QMainWindow):
 
         # Open PDF files directly in interactive viewer/annotation/page editor tab
         if p.suffix.lower() == ".pdf":
-            return self.open_pdf_tab(p)
+            return self.open_pdf_tab(p, preview=preview)
 
         # Handle convertible document formats (DOCX / HTML / CSV / TSV -> Markdown)
         if p.suffix.lower() in CONVERTIBLE_EXTENSIONS:
+            for idx, existing_tab in enumerate(self._tabs):
+                if (
+                    not existing_tab.is_compare_tab
+                    and not existing_tab.is_pdf_tab
+                    and getattr(existing_tab, "source_import_path", None) == p
+                ):
+                    was_preview = bool(getattr(existing_tab, "is_preview", False))
+                    if not preview and was_preview:
+                        self.pin_preview_tab(existing_tab)
+                    self.tab_bar.setCurrentIndex(idx)
+                    if not preview and was_preview:
+                        self.status_msg_label.setText(f"탭에 고정됨: {existing_tab.display_title()}")
+                    elif preview:
+                        self.status_msg_label.setText(f"미리보기 탭으로 이동: {p.name}")
+                    else:
+                        self.status_msg_label.setText(f"열려 있는 탭으로 이동: {existing_tab.display_title()}")
+                    return True
+
             try:
                 md_text, badge, summary = import_document_to_markdown(p)
             except DocImportError as exc:
@@ -2075,28 +2125,62 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "문서 변환 오류", f"문서를 변환하는 중 오류가 발생했습니다:\n{exc}")
                 return False
 
-            target_tab = (
-                self.current_tab
-                if self.current_tab.is_reusable_blank()
-                else self._create_tab(activate=True)
-            )
+            if preview:
+                reusable_preview = self._find_reusable_preview_tab()
+                if reusable_preview is not None:
+                    if getattr(reusable_preview, "is_pdf_tab", False):
+                        replace_idx = self._index_of_tab(reusable_preview)
+                        target_tab = self._build_document_tab()
+                        self._replace_tab_widget(replace_idx, target_tab)
+                    else:
+                        target_tab = reusable_preview
+                elif self.current_tab.is_reusable_blank():
+                    target_tab = self.current_tab
+                else:
+                    target_tab = self._create_tab(activate=True)
+            else:
+                target_tab = (
+                    self.current_tab
+                    if self.current_tab.is_reusable_blank()
+                    else self._create_tab(activate=True)
+                )
             target_tab.load_markdown(
                 md_text,
                 file_path=None,
                 display_override=f"{p.stem}.md ({badge})",
                 suggested_save_path=p.with_suffix(".md"),
                 is_sample=False,
-                mark_dirty=True,
+                is_preview=preview,
+                mark_dirty=(not preview),
+                source_import_path=p,
             )
+            idx = self._index_of_tab(target_tab)
+            if idx >= 0:
+                if self.tab_bar.currentIndex() != idx:
+                    self.tab_bar.setCurrentIndex(idx)
+                else:
+                    self.tabs_stack.setCurrentWidget(target_tab)
             self._sync_tab_header_and_title(target_tab)
+            if target_tab is self.current_tab:
+                self._sync_mode_chrome(target_tab)
+                self.find_bar.attach_editor(
+                    target_tab.active_editor(),
+                    read_only=(target_tab.mode == "read"),
+                )
             self._refresh_toc_and_stats()
             if self.toc_panel.current_folder() is None:
                 self.toc_panel.set_folder(p.parent)
-            self.settings.add_recent_file(p)
-            self._rebuild_recent_menu()
-            self.status_msg_label.setText(
-                f"{badge} 변환 완료 ({summary}): {p.name} — 편집 후 Ctrl+S로 .md 저장 가능"
-            )
+            self.toc_panel.highlight_active_file(p)
+            if not preview:
+                self.settings.add_recent_file(p)
+                self._rebuild_recent_menu()
+                self.status_msg_label.setText(
+                    f"{badge} 변환 완료 ({summary}): {p.name} — 편집 후 Ctrl+S로 .md 저장 가능"
+                )
+            else:
+                self.status_msg_label.setText(
+                    f"미리보기 ({badge}): {p.name} ({summary}) — '열기'·더블클릭·편집 시 탭에 고정됨"
+                )
             return True
 
         # If this file is already open in an existing document tab, focus it (and pin if opened normally)
@@ -2123,7 +2207,12 @@ class MainWindow(QMainWindow):
         if preview:
             reusable_preview = self._find_reusable_preview_tab()
             if reusable_preview is not None:
-                target_tab = reusable_preview
+                if getattr(reusable_preview, "is_pdf_tab", False):
+                    replace_idx = self._index_of_tab(reusable_preview)
+                    target_tab = self._build_document_tab()
+                    self._replace_tab_widget(replace_idx, target_tab)
+                else:
+                    target_tab = reusable_preview
             elif self.current_tab.is_reusable_blank():
                 target_tab = self.current_tab
             else:
@@ -2144,8 +2233,11 @@ class MainWindow(QMainWindow):
             file_line_ending=file_eol,
         )
         idx = self._index_of_tab(target_tab)
-        if idx >= 0 and self.tab_bar.currentIndex() != idx:
-            self.tab_bar.setCurrentIndex(idx)
+        if idx >= 0:
+            if self.tab_bar.currentIndex() != idx:
+                self.tab_bar.setCurrentIndex(idx)
+            else:
+                self.tabs_stack.setCurrentWidget(target_tab)
         self._sync_tab_header_and_title(target_tab)
         if target_tab is self.current_tab:
             self._sync_mode_chrome(target_tab)
@@ -2175,6 +2267,7 @@ class MainWindow(QMainWindow):
         file_path: str | Path,
         initial_page: int = 0,
         activate: bool = True,
+        preview: bool = False,
     ) -> bool:
         p = Path(file_path).resolve()
         if not p.exists() or not p.is_file():
@@ -2183,16 +2276,51 @@ class MainWindow(QMainWindow):
 
         for idx, existing_tab in enumerate(self._tabs):
             if existing_tab.is_pdf_tab and existing_tab.file_path == p:
+                was_preview = bool(getattr(existing_tab, "is_preview", False))
+                if not preview and was_preview:
+                    self.pin_preview_tab(existing_tab)
                 if activate:
                     self.tab_bar.setCurrentIndex(idx)
                 if initial_page > 0:
                     existing_tab.jump_to_page(initial_page)
-                self.status_msg_label.setText(f"열려 있는 PDF 탭으로 이동: {p.name}")
+                if not preview and was_preview:
+                    self.status_msg_label.setText(f"탭에 고정됨: {p.name}")
+                elif preview:
+                    self.status_msg_label.setText(f"미리보기 탭으로 이동: {p.name}")
+                else:
+                    self.status_msg_label.setText(f"열려 있는 PDF 탭으로 이동: {p.name}")
                 return True
 
+        reusable_preview = self._find_reusable_preview_tab() if preview else None
+        if preview and reusable_preview is not None and getattr(reusable_preview, "is_pdf_tab", False):
+            try:
+                reusable_preview.load_pdf(p, is_preview=True)
+            except Exception as exc:
+                QMessageBox.warning(self, "PDF 열기 오류", f"PDF 파일을 열 수 없습니다:\n{exc}")
+                return False
+            idx = self._index_of_tab(reusable_preview)
+            if 0 < initial_page < reusable_preview.page_count():
+                reusable_preview.jump_to_page(initial_page)
+            self._sync_tab_header_and_title(reusable_preview)
+            if activate and idx >= 0:
+                if self.tab_bar.currentIndex() != idx:
+                    self.tab_bar.setCurrentIndex(idx)
+                else:
+                    self._on_tab_bar_changed(idx)
+            self._sync_file_watcher()
+            if self.toc_panel.current_folder() is None:
+                self.toc_panel.set_folder(p.parent)
+            self.toc_panel.highlight_active_file(p)
+            if activate:
+                self.status_msg_label.setText(
+                    f"미리보기 (PDF): {p.name} — '열기'·더블클릭·편집 시 탭에 고정됨"
+                )
+            return True
+
         pdf_tab = PdfTab(palette=self._palette, typo=self._typo)
+        pdf_tab.default_save_dir_getter = self._default_save_directory
         try:
-            pdf_tab.load_pdf(p)
+            pdf_tab.load_pdf(p, is_preview=preview)
         except Exception as exc:
             pdf_tab.deleteLater()
             QMessageBox.warning(self, "PDF 열기 오류", f"PDF 파일을 열 수 없습니다:\n{exc}")
@@ -2208,27 +2336,22 @@ class MainWindow(QMainWindow):
             lambda t=pdf_tab: self.convert_pdf_tab_to_markdown(t)
         )
 
-        replace_idx = (
-            self._index_of_tab(self.current_tab)
-            if (activate and self._tabs and self.current_tab.is_reusable_blank())
-            else -1
-        )
-
-        self.tab_bar.blockSignals(True)
-        if replace_idx >= 0:
-            old_blank = self._tabs[replace_idx]
-            self._tabs[replace_idx] = pdf_tab
-            self.tabs_stack.removeWidget(old_blank)
-            self.tabs_stack.addWidget(pdf_tab)
-            self.tab_bar.removeTab(replace_idx)
-            idx = self.tab_bar.insertTab(replace_idx, pdf_tab.tab_label())
-            old_blank.deleteLater()
+        if preview and reusable_preview is not None:
+            replace_idx = self._index_of_tab(reusable_preview)
+        elif activate and self._tabs and self.current_tab.is_reusable_blank():
+            replace_idx = self._index_of_tab(self.current_tab)
         else:
+            replace_idx = -1
+
+        if replace_idx >= 0:
+            idx = self._replace_tab_widget(replace_idx, pdf_tab)
+        else:
+            self.tab_bar.blockSignals(True)
             self._tabs.append(pdf_tab)
             self.tabs_stack.addWidget(pdf_tab)
             idx = self.tab_bar.addTab(pdf_tab.tab_label())
-        self.tab_bar.setTabToolTip(idx, pdf_tab.tooltip_text())
-        self.tab_bar.blockSignals(False)
+            self.tab_bar.setTabToolTip(idx, pdf_tab.tooltip_text())
+            self.tab_bar.blockSignals(False)
         self._sync_tab_header_and_title(pdf_tab)
 
         if 0 < initial_page < pdf_tab.page_count():
@@ -2241,17 +2364,25 @@ class MainWindow(QMainWindow):
         if self.toc_panel.current_folder() is None:
             self.toc_panel.set_folder(p.parent)
         self.toc_panel.highlight_active_file(p)
-        self.settings.add_recent_file(p)
-        self._rebuild_recent_menu()
+        if not preview:
+            self.settings.add_recent_file(p)
+            self._rebuild_recent_menu()
         if activate:
-            self.status_msg_label.setText(
-                f"PDF 열림: {p} ({pdf_tab.page_count()}페이지 · 주석/페이지 편집 및 저장 가능)"
-            )
+            if preview:
+                self.status_msg_label.setText(
+                    f"미리보기 (PDF): {p.name} — '열기'·더블클릭·편집 시 탭에 고정됨"
+                )
+            else:
+                self.status_msg_label.setText(
+                    f"PDF 열림: {p} ({pdf_tab.page_count()}페이지 · 주석/페이지 편집 및 저장 가능)"
+                )
         return True
 
     def _on_pdf_file_saved(self, path_str: str) -> None:
         p = Path(path_str).resolve()
         self._sync_file_watcher()
+        self._refresh_sidebar_folder_if_matches(p)
+        self.toc_panel.highlight_active_file(p)
         self.settings.add_recent_file(p)
         self._rebuild_recent_menu()
         for tab in self._tabs:
@@ -2387,6 +2518,7 @@ class MainWindow(QMainWindow):
                 right_text = ""
 
         cmp_tab = CompareTab(palette=self._palette, typo=self._typo, draft_store=self.draft_store)
+        cmp_tab.default_save_dir_getter = self._default_save_directory
         cmp_tab.dirty_changed.connect(lambda _d, t=cmp_tab: self._on_tab_dirty_changed(t))
         cmp_tab.content_changed.connect(lambda t=cmp_tab: self._on_tab_content_changed(t))
         cmp_tab.zoom_step_requested.connect(self.adjust_zoom)
@@ -2451,6 +2583,7 @@ class MainWindow(QMainWindow):
         self._saving_paths.add(s_p)
         QTimer.singleShot(400, lambda target=s_p: self._saving_paths.discard(target))
         self._sync_file_watcher()
+        self._refresh_sidebar_folder_if_matches(p)
         self.settings.add_recent_file(p)
         self._rebuild_recent_menu()
         for t in list(self._tabs):
@@ -2818,18 +2951,28 @@ class MainWindow(QMainWindow):
 
     def save_file_as(self, tab: Optional[DocumentTab] = None) -> bool:
         target_tab = tab or self.current_tab
+        sidebar_dir = self._default_save_directory()
         if target_tab.is_compare_tab:
-            return target_tab.save_active_side_as()
+            return target_tab.save_active_side_as(default_dir=sidebar_dir)
         if target_tab.is_pdf_tab:
-            return target_tab.save_pdf_as()
+            return target_tab.save_pdf_as(default_dir=sidebar_dir)
         default_title = target_tab.display_title()
         for tag_suffix in (" (PDF)", " (Word)", " (HTML)", " (CSV)", " (TSV)"):
             default_title = default_title.replace(tag_suffix, "")
-        default_path = (
-            target_tab.file_path
-            or target_tab.suggested_save_path
-            or (Path.home() / default_title)
-        )
+        if target_tab.file_path is not None:
+            default_name = target_tab.file_path.name
+        elif target_tab.suggested_save_path is not None:
+            default_name = target_tab.suggested_save_path.name
+        else:
+            default_name = default_title
+        if sidebar_dir is not None:
+            default_path = sidebar_dir / default_name
+        else:
+            default_path = (
+                target_tab.file_path
+                or target_tab.suggested_save_path
+                or (Path.home() / default_name)
+            )
         path_str, selected_filter = QFileDialog.getSaveFileName(
             self,
             "다른 이름으로 저장 (MD · TXT · SQL · Python · BAT · JSON · PDF · Word)",
@@ -2890,6 +3033,7 @@ class MainWindow(QMainWindow):
                     typo=self._typo,
                     base_dir=tab.effective_base_dir(),
                 )
+                self._refresh_sidebar_folder_if_matches(target)
                 tab.set_dirty(False)
                 self._sync_tab_header_and_title(tab)
                 self.status_msg_label.setText(f"PDF 저장 완료: {target}")
@@ -2903,6 +3047,7 @@ class MainWindow(QMainWindow):
                     typo=self._typo,
                     base_dir=tab.effective_base_dir(),
                 )
+                self._refresh_sidebar_folder_if_matches(target)
                 tab.set_dirty(False)
                 self._sync_tab_header_and_title(tab)
                 self.status_msg_label.setText(f"Word 문서 저장 완료: {target}")
@@ -2935,6 +3080,7 @@ class MainWindow(QMainWindow):
         old_lang = tab.code_language
         tab.file_path = target.resolve()
         tab.suggested_save_path = None
+        tab.source_import_path = None
         tab.display_name_override = None
         tab.is_sample = False
         tab.is_preview = False
@@ -2947,6 +3093,7 @@ class MainWindow(QMainWindow):
         if tab is self.current_tab:
             self.external_change_banner.hide()
         self._sync_file_watcher()
+        self._refresh_sidebar_folder_if_matches(tab.file_path)
         self.toc_panel.highlight_active_file(tab.file_path)
         self.settings.add_recent_file(tab.file_path)
         self._rebuild_recent_menu()
@@ -3122,6 +3269,13 @@ class MainWindow(QMainWindow):
 
     def _default_export_stem(self) -> Path:
         tab = self.current_tab
+        sidebar_dir = self._default_save_directory()
+        if sidebar_dir is not None:
+            if tab.file_path is not None:
+                return sidebar_dir / tab.file_path.stem
+            if tab.suggested_save_path is not None:
+                return sidebar_dir / tab.suggested_save_path.stem
+            return sidebar_dir / "문서"
         if tab.file_path is not None:
             return tab.file_path.with_suffix("")
         if tab.suggested_save_path is not None:

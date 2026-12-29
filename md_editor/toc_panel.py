@@ -570,6 +570,7 @@ class TocPanel(QWidget):
         self.favorites_list.setItemDelegate(_ExplorerItemDelegate(lambda: self._palette, self.favorites_list))
         self.favorites_list.itemClicked.connect(self._on_explorer_item_clicked)
         self.favorites_list.itemDoubleClicked.connect(self._on_folder_item_activated)
+        self.favorites_list.itemSelectionChanged.connect(self._on_favorites_selection_changed)
         self.favorites_list.enter_pressed_cb = self._on_folder_item_activated
         self.favorites_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.favorites_list.customContextMenuRequested.connect(self._show_favorites_context_menu)
@@ -581,6 +582,27 @@ class TocPanel(QWidget):
         self.favorites_section.hide()
         folder_layout.addWidget(self.favorites_section)
 
+        folder_hdr_row = QWidget()
+        folder_hdr_layout = QHBoxLayout(folder_hdr_row)
+        folder_hdr_layout.setContentsMargins(0, 2, 8, 0)
+        folder_hdr_layout.setSpacing(4)
+
+        self.folder_files_header = QLabel("클릭: 미리보기 · 더블클릭: 열기")
+        self.folder_files_header.setObjectName("TagSectionLabel")
+
+        self.btn_folder_open_selected = QToolButton()
+        self.btn_folder_open_selected.setObjectName("TagMiniBtn")
+        self.btn_folder_open_selected.setText("열기")
+        self.btn_folder_open_selected.setToolTip(
+            "선택한 문서를 탭에 고정하여 열기 (Ctrl/Shift+클릭으로 여러 파일 선택 후 열기)"
+        )
+        self.btn_folder_open_selected.setEnabled(False)
+        self.btn_folder_open_selected.clicked.connect(self.open_selected_folder_items)
+
+        folder_hdr_layout.addWidget(self.folder_files_header, 1)
+        folder_hdr_layout.addWidget(self.btn_folder_open_selected)
+        folder_layout.addWidget(folder_hdr_row)
+
         self.folder_empty_label = QLabel("폴더가 선택되지 않았거나\n지원 문서가 없습니다.")
         self.folder_empty_label.setObjectName("TocEmptyLabel")
         self.folder_empty_label.setWordWrap(True)
@@ -591,10 +613,12 @@ class TocPanel(QWidget):
         self.folder_list.setObjectName("FolderList")
         self.folder_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.folder_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.folder_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.folder_list.setItemDelegate(_ExplorerItemDelegate(lambda: self._palette, self.folder_list))
         self.folder_list.itemClicked.connect(self._on_explorer_item_clicked)
         self.folder_list.itemDoubleClicked.connect(self._on_folder_item_activated)
-        self.folder_list.enter_pressed_cb = self._on_folder_item_activated
+        self.folder_list.itemSelectionChanged.connect(self._on_folder_selection_changed)
+        self.folder_list.enter_pressed_cb = self._on_folder_enter_pressed
         self.folder_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.folder_list.customContextMenuRequested.connect(self._show_folder_context_menu)
         folder_layout.addWidget(self.folder_list, 1)
@@ -1147,6 +1171,8 @@ class TocPanel(QWidget):
                 tip += f"\n메모: {remark}"
             if not exists:
                 tip += "\n(현재 경로에 접근할 수 없음)"
+            elif kind == "file":
+                tip += "\n클릭: 미리보기 · 더블클릭 또는 '열기': 탭 고정"
             item.setToolTip(tip)
             self.favorites_list.addItem(item)
 
@@ -1190,6 +1216,7 @@ class TocPanel(QWidget):
 
     def _sync_active_file_selection(self) -> None:
         if self._active_file is None or self._is_computer_view:
+            self._update_folder_open_btn_state()
             return
         target_str = str(self._active_file)
         for i in range(self.folder_list.count()):
@@ -1198,7 +1225,9 @@ class TocPanel(QWidget):
                 self.folder_list.blockSignals(True)
                 self.folder_list.setCurrentRow(i)
                 self.folder_list.blockSignals(False)
+                self._update_folder_open_btn_state()
                 return
+        self._update_folder_open_btn_state()
 
     def _go_parent_folder(self) -> None:
         if self._is_computer_view:
@@ -1221,6 +1250,7 @@ class TocPanel(QWidget):
         self.folder_list.clear()
 
         if self._is_computer_view:
+            self.folder_files_header.setText("드라이브 · 클라우드")
             self.folder_path_label.setText("내 컴퓨터")
             self.folder_path_label.setToolTip("로컬 드라이브 · 클라우드 드라이브 · 기본 폴더")
             locs = enumerate_computer_locations()
@@ -1261,8 +1291,10 @@ class TocPanel(QWidget):
                 self.folder_list.show()
 
             self.folder_list.blockSignals(False)
+            self._update_folder_open_btn_state()
             return
 
+        self.folder_files_header.setText("클릭: 미리보기 · 더블클릭: 열기")
         folder = self._current_folder
         if folder is None or not folder.exists() or not folder.is_dir():
             self.folder_path_label.setText("폴더를 선택하세요")
@@ -1271,6 +1303,7 @@ class TocPanel(QWidget):
             self.folder_empty_label.show()
             self.folder_list.hide()
             self.folder_list.blockSignals(False)
+            self._update_folder_open_btn_state()
             return
 
         display_name = folder.name or str(folder)
@@ -1328,11 +1361,14 @@ class TocPanel(QWidget):
             tip = str(f)
             if remark:
                 tip += f"\n메모: {remark}"
+            tip += "\n클릭: 미리보기 · 더블클릭 또는 '열기': 탭 고정"
             item.setToolTip(tip)
             self.folder_list.addItem(item)
 
         if self.folder_list.count() == 0:
-            self.folder_empty_label.setText("지원 문서(.md·txt·sql·py·pdf·docx·html·csv)가 없습니다.")
+            self.folder_empty_label.setText(
+                "지원 문서(.md·txt·sql·py·bat·json·pdf·docx·html·csv)가 없습니다."
+            )
             self.folder_empty_label.show()
             self.folder_list.hide()
         else:
@@ -1342,13 +1378,102 @@ class TocPanel(QWidget):
         self.folder_list.blockSignals(False)
         self._sync_active_file_selection()
 
+    def _on_folder_selection_changed(self) -> None:
+        if self.folder_list.selectedItems():
+            self.favorites_list.blockSignals(True)
+            self.favorites_list.clearSelection()
+            self.favorites_list.blockSignals(False)
+        self._update_folder_open_btn_state()
+
+    def _on_favorites_selection_changed(self) -> None:
+        if self.favorites_list.selectedItems():
+            self.folder_list.blockSignals(True)
+            self.folder_list.clearSelection()
+            self.folder_list.blockSignals(False)
+        self._update_folder_open_btn_state()
+
+    def _selected_explorer_items(self) -> list[QListWidgetItem]:
+        selected = self.folder_list.selectedItems()
+        if selected:
+            return selected
+        return self.favorites_list.selectedItems()
+
+    def _update_folder_open_btn_state(self) -> None:
+        if not hasattr(self, "btn_folder_open_selected"):
+            return
+        items = self._selected_explorer_items()
+        files = [it for it in items if it.data(self.ROLE_KIND) == "file" and it.data(self.ROLE_PATH)]
+        dirs = [it for it in items if it.data(self.ROLE_KIND) == "dir" and it.data(self.ROLE_PATH)]
+        if files:
+            self.btn_folder_open_selected.setEnabled(True)
+            self.btn_folder_open_selected.setText(f"열기 ({len(files)})" if len(files) > 1 else "열기")
+            self.btn_folder_open_selected.setToolTip(
+                "선택한 문서를 탭에 고정하여 열기 (Ctrl/Shift+클릭으로 여러 파일 선택 후 열기)"
+            )
+        elif len(dirs) == 1:
+            self.btn_folder_open_selected.setEnabled(True)
+            self.btn_folder_open_selected.setText("열기")
+            self.btn_folder_open_selected.setToolTip("선택한 폴더 열기")
+        else:
+            self.btn_folder_open_selected.setEnabled(False)
+            self.btn_folder_open_selected.setText("열기")
+            self.btn_folder_open_selected.setToolTip(
+                "선택한 문서를 탭에 고정하여 열기 (Ctrl/Shift+클릭으로 여러 파일 선택 후 열기)"
+            )
+
     def _on_explorer_item_clicked(self, item: QListWidgetItem) -> None:
+        lw = item.listWidget()
+        if lw is self.favorites_list:
+            self.folder_list.blockSignals(True)
+            self.folder_list.clearSelection()
+            self.folder_list.blockSignals(False)
+        elif lw is self.folder_list:
+            self.favorites_list.blockSignals(True)
+            self.favorites_list.clearSelection()
+            self.favorites_list.blockSignals(False)
+        self._update_folder_open_btn_state()
+        mods = QApplication.keyboardModifiers()
+        if lw is self.folder_list and (
+            mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+        ):
+            return
         kind = item.data(self.ROLE_KIND)
         path_str = item.data(self.ROLE_PATH)
         if not path_str:
             return
         if kind == "file":
-            self.file_selected.emit(str(path_str))
+            self.file_preview_requested.emit(str(path_str))
+
+    def _on_folder_enter_pressed(self, item: QListWidgetItem) -> None:
+        selected_files = [
+            it for it in self.folder_list.selectedItems()
+            if it.data(self.ROLE_KIND) == "file" and it.data(self.ROLE_PATH)
+        ]
+        if len(selected_files) >= 2:
+            self.open_selected_folder_items()
+            return
+        self._on_folder_item_activated(item)
+
+    def open_selected_folder_items(self) -> int:
+        # Snapshot before emitting because open_file() updates folder_list selection
+        items = list(self._selected_explorer_items())
+        file_paths = [
+            str(it.data(self.ROLE_PATH))
+            for it in items
+            if it.data(self.ROLE_KIND) == "file" and it.data(self.ROLE_PATH)
+        ]
+        if file_paths:
+            for p in file_paths:
+                self.file_selected.emit(p)
+            return len(file_paths)
+        if len(items) == 1 and items[0].data(self.ROLE_KIND) == "dir":
+            path_str = str(items[0].data(self.ROLE_PATH) or "")
+            if path_str:
+                self.set_folder(Path(path_str))
+                return 1
+        return 0
+
+    open_selected_folder_files = open_selected_folder_items
 
     def _on_folder_item_activated(self, item: QListWidgetItem) -> None:
         kind = item.data(self.ROLE_KIND)
@@ -1393,13 +1518,42 @@ class TocPanel(QWidget):
         if ok:
             self.set_item_remark(path_str, text)
 
-    def _populate_item_context_actions(self, menu: QMenu, item: QListWidgetItem) -> None:
+    def _populate_item_context_actions(
+        self,
+        menu: QMenu,
+        item: QListWidgetItem,
+        from_list: Optional[QListWidget] = None,
+    ) -> None:
         path_str = str(item.data(self.ROLE_PATH) or "")
         kind = str(item.data(self.ROLE_KIND) or "")
-        act_open = menu.addAction("폴더 열기" if kind == "dir" else "문서 열기")
-        act_open.triggered.connect(lambda: self._on_folder_item_activated(item))
+        selected_files: list[str] = []
+        if from_list is self.folder_list:
+            selected_files = [
+                str(it.data(self.ROLE_PATH))
+                for it in self.folder_list.selectedItems()
+                if it.data(self.ROLE_KIND) == "file" and it.data(self.ROLE_PATH)
+            ]
+
+        if kind == "file" and len(selected_files) > 1:
+            menu.addAction(
+                f"선택한 {len(selected_files)}개 문서 모두 탭에 고정하여 열기",
+                self.open_selected_folder_items,
+            )
+            if len(selected_files) == 2:
+                menu.addAction(
+                    make_icon("compare", self._palette.text, size=14),
+                    "선택한 2개 문서 비교",
+                    lambda p1=selected_files[0], p2=selected_files[1]: self.files_compare_requested.emit(p1, p2),
+                )
+            return
 
         if kind == "file" and path_str:
+            menu.addAction(
+                "미리보기로 보기",
+                lambda _c=False, p=path_str: self.file_preview_requested.emit(p),
+            )
+            act_open = menu.addAction("탭에 고정하여 열기")
+            act_open.triggered.connect(lambda: self._on_folder_item_activated(item))
             cmp_icon = make_icon("compare", self._palette.text, size=14)
             menu.addAction(
                 cmp_icon,
@@ -1411,6 +1565,9 @@ class TocPanel(QWidget):
                 "다른 파일과 비교...",
                 lambda _c=False, p=path_str: self.compare_file_requested.emit(p),
             )
+        else:
+            act_open = menu.addAction("폴더 열기" if kind == "dir" else "문서 열기")
+            act_open.triggered.connect(lambda: self._on_folder_item_activated(item))
 
         if kind == "dir" and path_str:
             menu.addAction(
@@ -1445,7 +1602,9 @@ class TocPanel(QWidget):
         item = self.folder_list.itemAt(pos)
         menu = QMenu(self)
         if item is not None:
-            self._populate_item_context_actions(menu, item)
+            if not item.isSelected():
+                self.folder_list.setCurrentItem(item)
+            self._populate_item_context_actions(menu, item, from_list=self.folder_list)
             menu.addSeparator()
         if self._current_folder is not None and not self._is_computer_view:
             cur_dir = str(self._current_folder)
@@ -1466,8 +1625,10 @@ class TocPanel(QWidget):
         item = self.favorites_list.itemAt(pos)
         if item is None:
             return
+        if not item.isSelected():
+            self.favorites_list.setCurrentItem(item)
         menu = QMenu(self)
-        self._populate_item_context_actions(menu, item)
+        self._populate_item_context_actions(menu, item, from_list=self.favorites_list)
         menu.exec(self.favorites_list.viewport().mapToGlobal(pos))
 
     @staticmethod

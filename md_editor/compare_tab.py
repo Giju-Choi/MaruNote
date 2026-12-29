@@ -7,7 +7,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeySequence, QShortcut, QTextCursor, QTextDocument, QTextFormat
@@ -477,6 +477,7 @@ class CompareTab(QWidget):
         self.file_path: Optional[Path] = None
         self.suggested_save_path: Optional[Path] = None
         self.display_name_override: Optional[str] = None
+        self.default_save_dir_getter: Optional[Callable[[], Optional[Path]]] = None
         self.is_sample: bool = False
         self.code_language: str = ""
         self.mode: str = "compare"
@@ -1868,18 +1869,28 @@ class CompareTab(QWidget):
         self.status_message.emit(f"비교 파일 변경: {p.name} ({encoding_display_label(enc)})")
         return True
 
-    def save_side(self, side: str, save_as: bool = False) -> bool:
+    def save_side(self, side: str, save_as: bool = False, default_dir: Optional[Path] = None) -> bool:
+        sidebar_dir = default_dir or (self.default_save_dir_getter() if self.default_save_dir_getter else None)
+        valid_sidebar_dir = (
+            sidebar_dir if (sidebar_dir is not None and sidebar_dir.exists() and sidebar_dir.is_dir()) else None
+        )
         if self.draft_review_mode:
             if not save_as:
                 return self.flush_draft_to_storage(quiet=False)
             text = self.right_editor.toPlainText()
             enc = self.right_encoding
             eol = self.right_eol
-            default_p = (
-                self.left_path.with_name(f"{self.left_path.stem}_수정본{self.left_path.suffix}")
+            default_name = (
+                f"{self.left_path.stem}_수정본{self.left_path.suffix}"
                 if self.left_path is not None
-                else Path.home() / "수정본.md"
+                else "수정본.md"
             )
+            if valid_sidebar_dir is not None:
+                default_p = valid_sidebar_dir / default_name
+            elif self.left_path is not None:
+                default_p = self.left_path.with_name(default_name)
+            else:
+                default_p = Path.home() / default_name
             path_str, _ = QFileDialog.getSaveFileName(
                 self,
                 "수정본 다른 이름으로 사본 저장",
@@ -1918,7 +1929,10 @@ class CompareTab(QWidget):
             default_name = (target.name if target else None) or (
                 self.left_label if side == "left" else self.right_label
             )
-            default_p = target or (Path(self.effective_base_dir() or Path.home()) / default_name)
+            if valid_sidebar_dir is not None:
+                default_p = valid_sidebar_dir / default_name
+            else:
+                default_p = target or (Path(self.effective_base_dir() or Path.home()) / default_name)
             path_str, _ = QFileDialog.getSaveFileName(
                 self,
                 "비교 문서 저장",
@@ -1981,13 +1995,13 @@ class CompareTab(QWidget):
                 ok = False
         return ok
 
-    def save_active_side_as(self) -> bool:
+    def save_active_side_as(self, default_dir: Optional[Path] = None) -> bool:
         if self.draft_review_mode:
-            return self.save_side("right", save_as=True)
+            return self.save_side("right", save_as=True, default_dir=default_dir)
         pref = self._last_focused_side
         if (pref == "left" and self.left_read_only) or (pref == "right" and self.right_read_only):
             pref = "right" if not self.right_read_only else "left"
-        return self.save_side(pref, save_as=True)
+        return self.save_side(pref, save_as=True, default_dir=default_dir)
 
     # ------------------------------------------------------------------
     # Theme, Typography & TOC Integration

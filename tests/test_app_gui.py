@@ -1521,12 +1521,18 @@ def test_folder_requires_double_click_while_file_opens_on_single_click(qapp, tmp
         QApplication.processEvents()
         assert win.toc_panel.current_folder() == sub.resolve()
 
-        # Single-click on file opens document immediately
+        # Single-click on file opens reusable preview tab; double-click pins it
         file_item = _find_item(win.toc_panel.folder_list, "안쪽.md")
         win.toc_panel.folder_list.itemClicked.emit(file_item)
         QApplication.processEvents()
         assert win.current_file == sub_note.resolve()
+        assert win.current_tab.is_preview is True
         assert "# 안쪽 문서" in win.current_tab.current_markdown()
+
+        win.toc_panel.folder_list.itemDoubleClicked.emit(file_item)
+        QApplication.processEvents()
+        assert win.current_file == sub_note.resolve()
+        assert win.current_tab.is_preview is False
     finally:
         _close_cleanly(win)
 
@@ -3114,6 +3120,229 @@ def test_pdf_page_widget_mouse_drag_move_hover_double_click_and_widget_redact(qa
         assert "REPLACED VIA DIALOG" in end_txt
     finally:
         _close_cleanly(win)
+
+
+def test_folder_explorer_single_click_preview_open_btn_and_pdf_swap(qapp, tmp_path):
+    import pymupdf
+
+    base_md = tmp_path / "base.md"
+    a_md = tmp_path / "a.md"
+    b_md = tmp_path / "b.md"
+    c_json = tmp_path / "c.json"
+    d_md = tmp_path / "d.md"
+    e_md = tmp_path / "e.md"
+    sample_pdf = tmp_path / "sample.pdf"
+
+    base_md.write_text("# 기준 탭\n", encoding="utf-8")
+    a_md.write_text("# 문서 A\n", encoding="utf-8")
+    b_md.write_text("# 문서 B\n", encoding="utf-8")
+    c_json.write_text('{"name": "maru"}\n', encoding="utf-8")
+    d_md.write_text("# 문서 D\n", encoding="utf-8")
+    e_md.write_text("# 문서 E\n", encoding="utf-8")
+
+    pdf_doc = pymupdf.open()
+    page = pdf_doc.new_page(width=400, height=300)
+    page.insert_text((40, 60), "Preview PDF test")
+    pdf_doc.save(str(sample_pdf))
+    pdf_doc.close()
+
+    def _find(lw, name: str):
+        for i in range(lw.count()):
+            it = lw.item(i)
+            if it.text() == name:
+                return it
+        raise AssertionError(f"Item not found: {name}")
+
+    win = _make_window(tmp_path, initial_file=base_md)
+    try:
+        win.toc_panel.set_folder(tmp_path)
+        win._set_toc_visible(True)
+        win.toc_panel.set_active_tab("folder")
+        QApplication.processEvents()
+
+        fl = win.toc_panel.folder_list
+
+        # 1. Single-click a.md -> reusable preview tab ([미리보기]), not in recent_files
+        it_a = _find(fl, "a.md")
+        fl.setCurrentItem(it_a)
+        fl.itemClicked.emit(it_a)
+        QApplication.processEvents()
+        assert len(win._tabs) == 2
+        assert win.current_tab.is_preview is True
+        assert win.tab_bar.tabText(1) == "[미리보기] a.md"
+        assert not win.btn_pin_preview.isHidden()
+        assert win.toc_panel.btn_folder_open_selected.isEnabled()
+        assert str(a_md.resolve()) not in win.settings.get_recent_files()
+
+        # 2. Single-click b.md -> reuses same preview tab (still 2 tabs!)
+        it_b = _find(fl, "b.md")
+        fl.setCurrentItem(it_b)
+        fl.itemClicked.emit(it_b)
+        QApplication.processEvents()
+        assert len(win._tabs) == 2
+        assert win.current_tab.file_path == b_md.resolve()
+        assert win.current_tab.is_preview is True
+        assert win.tab_bar.tabText(1) == "[미리보기] b.md"
+
+        # 3. Click '열기' button -> pins b.md & adds to recent_files
+        win.toc_panel.btn_folder_open_selected.click()
+        QApplication.processEvents()
+        assert len(win._tabs) == 2
+        assert win.current_tab.is_preview is False
+        assert win.tab_bar.tabText(1) == "b.md"
+        assert win.btn_pin_preview.isHidden()
+        assert str(b_md.resolve()) in win.settings.get_recent_files()
+
+        # 4. Single-click sample.pdf -> new PdfTab preview tab
+        it_pdf = _find(fl, "sample.pdf")
+        fl.setCurrentItem(it_pdf)
+        fl.itemClicked.emit(it_pdf)
+        QApplication.processEvents()
+        assert len(win._tabs) == 3
+        assert getattr(win.current_tab, "is_pdf_tab", False) is True
+        assert win.current_tab.is_preview is True
+        assert win.tab_bar.tabText(2) == "[미리보기] sample.pdf"
+        assert not win.btn_pin_preview.isHidden()
+        assert win.tabs_stack.currentWidget() is win.current_tab
+
+        # 5. Single-click c.json -> replaces preview PdfTab with preview DocumentTab (still 3 tabs!)
+        it_json = _find(fl, "c.json")
+        fl.setCurrentItem(it_json)
+        fl.itemClicked.emit(it_json)
+        QApplication.processEvents()
+        assert len(win._tabs) == 3
+        assert getattr(win.current_tab, "is_pdf_tab", False) is False
+        assert win.current_tab.file_path == c_json.resolve()
+        assert win.current_tab.is_preview is True
+        assert win.tab_bar.tabText(2) == "[미리보기] c.json"
+        assert win.tabs_stack.currentWidget() is win.current_tab
+
+        # 6. Double-click c.json -> pins it
+        fl.itemDoubleClicked.emit(_find(fl, "c.json"))
+        QApplication.processEvents()
+        assert win.current_tab.is_preview is False
+        assert win.tab_bar.tabText(2) == "c.json"
+
+        # 7. Single-click sample.pdf -> 4 tabs preview PdfTab -> double-click pins it
+        fl.itemClicked.emit(_find(fl, "sample.pdf"))
+        QApplication.processEvents()
+        assert len(win._tabs) == 4
+        assert getattr(win.current_tab, "is_pdf_tab", False) is True
+        assert win.current_tab.is_preview is True
+        fl.itemDoubleClicked.emit(_find(fl, "sample.pdf"))
+        QApplication.processEvents()
+        assert win.current_tab.is_preview is False
+        assert win.tab_bar.tabText(3) == "sample.pdf"
+
+        # 8. Multi-select d.md + e.md -> '열기 (2)' opens both pinned
+        fl.clearSelection()
+        _find(fl, "d.md").setSelected(True)
+        _find(fl, "e.md").setSelected(True)
+        QApplication.processEvents()
+        assert win.toc_panel.btn_folder_open_selected.text() == "열기 (2)"
+        win.toc_panel.btn_folder_open_selected.click()
+        QApplication.processEvents()
+        assert len(win._tabs) == 6
+        assert all(not getattr(t, "is_preview", False) for t in win._tabs)
+
+        # 9. Favorites file single-click previews, double-click pins
+        win.toc_panel.toggle_item_favorite(str(a_md))
+        QApplication.processEvents()
+        fav_item = _find(win.toc_panel.favorites_list, "a.md")
+        win.toc_panel.favorites_list.itemClicked.emit(fav_item)
+        QApplication.processEvents()
+        assert len(win._tabs) == 7
+        assert win.current_tab.file_path == a_md.resolve()
+        assert win.current_tab.is_preview is True
+        win.toc_panel.favorites_list.itemDoubleClicked.emit(fav_item)
+        QApplication.processEvents()
+        assert win.current_tab.is_preview is False
+    finally:
+        _close_cleanly(win)
+
+
+def test_save_dialogs_default_to_left_folder_explorer(qapp, tmp_path, monkeypatch):
+    import pymupdf
+    from PySide6.QtWidgets import QFileDialog
+
+    dir_a = tmp_path / "dir_a"
+    dir_b = tmp_path / "dir_b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+
+    note_md = dir_a / "note.md"
+    note_md.write_text("# 노트\n본문\n", encoding="utf-8")
+    pdf_path = dir_a / "doc.pdf"
+    pdf_doc = pymupdf.open()
+    pdf_doc.new_page(width=400, height=300)
+    pdf_doc.save(str(pdf_path))
+    pdf_doc.close()
+
+    captured: list[str] = []
+
+    def _fake_save_dialog(*args, **kwargs):
+        captured.append(str(args[2]) if len(args) > 2 else "")
+        return ("", "")
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", _fake_save_dialog)
+
+    win = _make_window(tmp_path)
+    try:
+        win.toc_panel.set_folder(dir_b)
+        win._set_toc_visible(True)
+        win.toc_panel.set_active_tab("folder")
+        QApplication.processEvents()
+
+        # 1. Unsaved new document save_file() -> defaults to dir_b
+        win.new_document()
+        QApplication.processEvents()
+        captured.clear()
+        win.save_file()
+        assert len(captured) == 1
+        assert Path(captured[0]).parent.resolve() == dir_b.resolve()
+
+        # 2. Opened dir_a/note.md save_file_as() -> defaults to dir_b/note.md
+        win.open_file(note_md)
+        QApplication.processEvents()
+        captured.clear()
+        win.save_file_as()
+        assert len(captured) == 1
+        assert Path(captured[0]).resolve() == (dir_b / "note.md").resolve()
+
+        # 3. export_to_html() -> defaults to dir_b/note.html
+        captured.clear()
+        win.export_to_html()
+        assert len(captured) == 1
+        assert Path(captured[0]).resolve() == (dir_b / "note.html").resolve()
+
+        # 4. Opened dir_a/doc.pdf save_pdf_as() -> defaults to dir_b/doc.pdf
+        win.open_file(pdf_path)
+        QApplication.processEvents()
+        captured.clear()
+        win.save_file_as()
+        assert len(captured) == 1
+        assert Path(captured[0]).resolve() == (dir_b / "doc.pdf").resolve()
+
+        # 5. Actual save into dir_b immediately appears in left folder_list
+        saved_target = dir_b / "saved_here.md"
+        win.new_document()
+        win.current_tab.raw_editor.setPlainText("# 저장 테스트\n")
+        assert win._write_tab_to_path(win.current_tab, saved_target)
+        QApplication.processEvents()
+        names = [win.toc_panel.folder_list.item(i).text() for i in range(win.toc_panel.folder_list.count())]
+        assert "saved_here.md" in names
+
+        # 6. In '내 컴퓨터' view (no active folder), save_file_as falls back to note_md's own path
+        win.open_file(note_md)
+        win.toc_panel.show_computer_view()
+        QApplication.processEvents()
+        captured.clear()
+        win.save_file_as()
+        assert len(captured) == 1
+        assert Path(captured[0]).resolve() == note_md.resolve()
+    finally:
+        _close_cleanly(win)
+
 
 
 

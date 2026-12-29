@@ -377,6 +377,7 @@ class SettingsManager:
                         "kind": "pdf",
                         "file_path": entry.get("file_path") or None,
                         "current_page": cur_pg,
+                        "is_preview": bool(entry.get("is_preview", False)),
                     }
                 )
                 continue

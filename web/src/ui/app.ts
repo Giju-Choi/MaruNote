@@ -140,6 +140,7 @@ export class MaruNoteWebApp {
   private previewTimer: number | null = null;
   private persistTimer: number | null = null;
   private lastFindIdx = -1;
+  private lastSidebarClick: { key: string; ts: number } | null = null;
 
   // DOM refs
   private shellEl!: HTMLElement;
@@ -456,7 +457,14 @@ export class MaruNoteWebApp {
         );
       },
       onConvertToMarkdown: async () => this.convertActivePdfToMarkdown(),
-      onDirtyChange: () => this.renderTabs(),
+      onDirtyChange: () => {
+        const tab = this.getActiveTab();
+        if (tab && tab.dirty && tab.isPreview) {
+          tab.isPreview = false;
+          this.renderDocTagBar();
+        }
+        this.renderTabs();
+      },
       onToast: (msg, isErr) => this.toast(msg, isErr),
     });
     this.compareStageEl = this.q('#compare-stage');
@@ -922,6 +930,13 @@ export class MaruNoteWebApp {
     return this.tabs.find((t) => t.tabId === this.activeTabId) ?? null;
   }
 
+  private getCurrentExplorerFolder(): { provider: StorageProviderId; parentId: string } {
+    const provider = this.settings.activeProvider;
+    const crumb = this.breadcrumbs[provider];
+    const parentId = crumb[crumb.length - 1]?.id ?? this.providers[provider].rootId;
+    return { provider, parentId };
+  }
+
   private openFileContentAsTab(
     provider: StorageProviderId,
     parentId: string,
@@ -946,9 +961,12 @@ export class MaruNoteWebApp {
     const resolvedPath = displayPath ?? `${SOURCE_BADGES[provider].label}/${file.name}`;
 
     if (wantsPreview) {
-      const prevTab = this.tabs.find((t) => t.isPreview);
+      const prevTab = this.tabs.find((t) => t.isPreview && !t.dirty);
       if (prevTab) {
         this.wysiwyg.removeTabHistory(prevTab.tabId);
+        if (prevTab.kind === 'pdf') {
+          this.pdfEditorStage.disposeTab(prevTab.tabId);
+        }
         prevTab.provider = provider;
         prevTab.fileId = file.id;
         prevTab.parentId = parentId;
@@ -1002,15 +1020,18 @@ export class MaruNoteWebApp {
     const count = this.tabs.length + 1;
     const filename = `새 문서 ${count}.md`;
     const initial = `# 새 문서 ${count}\n\n`;
-    const targetProvider = this.settings.activeProvider;
-    const crumb = this.breadcrumbs[targetProvider];
-    const parentId = crumb[crumb.length - 1]?.id ?? this.providers[targetProvider].rootId;
+    const { provider: targetProvider, parentId } = this.getCurrentExplorerFolder();
 
-    if (targetProvider === 'vault' || !this.providers[targetProvider].isConnected() || targetProvider === 'local') {
-      const entry = await this.vault.createFile('root', filename, initial);
+    if (
+      targetProvider === 'vault'
+      || !this.providers[targetProvider].isConnected()
+      || (targetProvider === 'local' && !this.local.hasDirectoryHandle(parentId))
+    ) {
+      const vaultParent = targetProvider === 'vault' ? parentId : 'root';
+      const entry = await this.vault.createFile(vaultParent, filename, initial);
       this.openFileContentAsTab(
         'vault',
-        'root',
+        vaultParent,
         { id: entry.id, name: entry.name, mimeType: 'text/markdown; charset=utf-8', kind: 'markdown', text: initial },
         entry.path,
       );
@@ -1020,7 +1041,7 @@ export class MaruNoteWebApp {
       return;
     }
 
-    // For connected cloud providers, create an ephemeral draft until first Save
+    // For connected cloud providers or an opened local folder, create an ephemeral draft until first Save
     const tab: DocumentTabState = {
       tabId: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       provider: targetProvider,
@@ -1056,10 +1077,11 @@ export class MaruNoteWebApp {
       this.toast('Word (.docx) 문서를 마크다운으로 변환하는 중...');
       const md = await importDocxBytesToMarkdown(file.bytes, file.name);
       const mdName = file.name.replace(/\.docx$/i, '') + '.md';
-      const entry = await this.vault.createFile('root', mdName, md);
+      const vaultParent = this.settings.activeProvider === 'vault' ? this.getCurrentExplorerFolder().parentId : 'root';
+      const entry = await this.vault.createFile(vaultParent, mdName, md);
       this.openFileContentAsTab(
         'vault',
-        'root',
+        vaultParent,
         { id: entry.id, name: entry.name, mimeType: 'text/markdown; charset=utf-8', kind: 'markdown', text: md },
         entry.path,
         options,
@@ -1122,7 +1144,11 @@ export class MaruNoteWebApp {
       if (tab.isEphemeral || !tab.fileId) {
         const prompted = window.prompt('저장할 파일 이름을 입력하세요:', tab.name);
         if (!prompted) return;
-        entry = await provider.createFile(tab.parentId || provider.rootId, prompted.trim(), tab.content);
+        const saveParentId =
+          (this.settings.activeProvider === tab.provider ? this.getCurrentExplorerFolder().parentId : tab.parentId)
+          || provider.rootId;
+        entry = await provider.createFile(saveParentId, prompted.trim(), tab.content);
+        tab.parentId = saveParentId;
         tab.fileId = entry.id;
         tab.name = entry.name;
         tab.displayPath = entry.path ?? `${SOURCE_BADGES[tab.provider].label}/${entry.name}`;
@@ -1133,6 +1159,7 @@ export class MaruNoteWebApp {
       }
       tab.savedContent = tab.content;
       tab.dirty = false;
+      tab.isPreview = false;
       this.renderTabs();
       this.renderStatusBar();
       this.schedulePersist();
@@ -1596,10 +1623,11 @@ export class MaruNoteWebApp {
       this.toast('PDF를 마크다운으로 변환하는 중...');
       const md = await extractPdfToMarkdown(tab.pdfBytes, tab.name);
       const mdName = tab.name.replace(/\.pdf$/i, '') + '.md';
-      const entry = await this.vault.createFile('root', mdName, md);
+      const vaultParent = this.settings.activeProvider === 'vault' ? this.getCurrentExplorerFolder().parentId : 'root';
+      const entry = await this.vault.createFile(vaultParent, mdName, md);
       this.openFileContentAsTab(
         'vault',
-        'root',
+        vaultParent,
         { id: entry.id, name: entry.name, mimeType: 'text/markdown; charset=utf-8', kind: 'markdown', text: md },
         entry.path,
       );
@@ -1612,8 +1640,24 @@ export class MaruNoteWebApp {
 
   private renderDocTagBar(): void {
     const tab = this.getActiveTab();
-    if (!tab || tab.kind !== 'markdown') {
+    if (!tab || tab.kind === 'compare') {
       this.docTagBarEl.classList.add('is-hidden');
+      return;
+    }
+    if (tab.kind !== 'markdown') {
+      if (!tab.isPreview) {
+        this.docTagBarEl.classList.add('is-hidden');
+        return;
+      }
+      this.docTagBarEl.classList.remove('is-hidden');
+      this.docTagBarEl.innerHTML = `<span style="font-size:11.5px;color:var(--muted);">미리보기 탭 — 편집하거나 고정하면 유지됩니다</span><div style="margin-left:auto;display:inline-flex;align-items:center;gap:5px;"><button type="button" class="small-btn accent" id="btn-pin-preview-tab" style="height:22px;padding:0 8px;font-size:11px;display:inline-flex;align-items:center;gap:3px;">${iconSvg('pin', 12)} 탭에 고정</button></div>`;
+      this.docTagBarEl.querySelector('#btn-pin-preview-tab')?.addEventListener('click', () => {
+        tab.isPreview = false;
+        this.renderDocTagBar();
+        this.renderTabs();
+        this.schedulePersist();
+        this.toast('탭에 고정했습니다.');
+      });
       return;
     }
     this.docTagBarEl.classList.remove('is-hidden');
@@ -1831,10 +1875,15 @@ export class MaruNoteWebApp {
               ${this.explorerMeta.favorites
                 .map(
                   (f) => `<div class="fav-chip">
-                    <button type="button" style="display:flex;align-items:center;gap:5px;flex:1;min-width:0;text-align:left;" data-fav-open-key="${escapeHtml(f.key)}">
+                    <button type="button" style="display:flex;align-items:center;gap:5px;flex:1;min-width:0;text-align:left;" data-fav-open-key="${escapeHtml(f.key)}" title="${escapeHtml((f.path ?? f.name) + (f.isFolder ? '' : '\n클릭: 미리보기 · 더블클릭 또는 \'열기\': 탭 고정'))}">
                       ${iconSvg(f.isFolder ? 'folder' : 'file', 13)}
-                      <span class="fav-chip-name" title="${escapeHtml(f.path ?? f.name)}">${escapeHtml(f.name)}</span>
+                      <span class="fav-chip-name">${escapeHtml(f.name)}</span>
                     </button>
+                    ${
+                      f.isFolder
+                        ? ''
+                        : `<button type="button" class="entry-open-btn" style="height:20px;padding:0 5px;font-size:10.5px;" data-fav-pin-key="${escapeHtml(f.key)}" title="탭에 고정하여 열기">열기</button>`
+                    }
                     <button type="button" class="entry-act-btn" style="width:20px;height:20px;" data-fav-rm-key="${escapeHtml(f.key)}" title="즐겨찾기 해제">×</button>
                   </div>`,
                 )
@@ -1876,7 +1925,8 @@ export class MaruNoteWebApp {
         bodyHtml = `${localBtns}<div class="empty-state"><p style="margin:0;line-height:1.6;">${emptyMsg}</p></div>`;
       } else {
         const activeTab = this.getActiveTab();
-        bodyHtml = `${localBtns}<div class="file-list">${this.explorerEntries
+        const hintHtml = `<div style="font-size:11px;color:var(--muted);margin-bottom:6px;">클릭 = 미리보기 · <strong>열기</strong> 또는 더블클릭 = 탭 고정</div>`;
+        bodyHtml = `${localBtns}${hintHtml}<div class="file-list">${this.explorerEntries
           .map((e) => {
             const isAct = activeTab && activeTab.provider === e.provider && activeTab.fileId === e.id;
             const isFolderSel = e.isFolder && Boolean(this.settings.folderDoubleClick) && this.selectedExplorerFolderId === e.id;
@@ -1888,6 +1938,7 @@ export class MaruNoteWebApp {
             const tooltipParts = [e.name];
             if (modStr) tooltipParts.push(`최근 수정: ${modStr}`);
             if (remark) tooltipParts.push(`메모: ${remark}`);
+            if (!e.isFolder) tooltipParts.push(`클릭: 미리보기 · 더블클릭 또는 '열기': 탭 고정`);
             const entryTooltip = tooltipParts.join('\n');
             const freshDot = isRecentlyModified(e.modifiedAt)
               ? `<span class="entry-fresh-dot" title="24시간 이내 수정됨"></span>`
@@ -1920,6 +1971,7 @@ export class MaruNoteWebApp {
                 ${freshDot}
                 ${remarkTag}
               </button>
+              <button type="button" class="entry-open-btn" data-pin-entry-id="${escapeHtml(e.id)}" title="탭에 고정하여 열기">열기</button>
               ${actBtns}
             </div>`;
           })
@@ -1966,34 +2018,65 @@ export class MaruNoteWebApp {
       });
     });
 
+    const openFavEntry = async (favKey: string, preview: boolean) => {
+      const fav = this.explorerMeta.favorites.find((f) => f.key === favKey);
+      if (!fav) return;
+      const favProvider = this.providers[fav.provider];
+      if (!favProvider.isConnected()) {
+        this.toast(`${favProvider.label} 연결이 필요합니다.`, true);
+        return;
+      }
+      if (fav.isFolder) {
+        this.settings.activeProvider = fav.provider;
+        this.breadcrumbs[fav.provider] = [
+          { id: favProvider.rootId, name: favProvider.shortLabel },
+          { id: fav.id, name: fav.name },
+        ];
+        await this.refreshExplorer();
+        return;
+      }
+      try {
+        const content = await favProvider.readFile(fav.id);
+        await this.openFileOrConvertDocx(fav.provider, fav.parentId, content, fav.path, { preview });
+        if (!preview && window.innerWidth < 960) {
+          this.settings.sidebarOpen = false;
+          this.applySidebarVisibility();
+        }
+      } catch (err) {
+        this.toast(err instanceof Error ? err.message : '즐겨찾기 파일 열기 실패', true);
+      }
+    };
+
     this.sidebarBodyEl.querySelectorAll<HTMLButtonElement>('[data-fav-open-key]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const fav = this.explorerMeta.favorites.find((f) => f.key === btn.dataset.favOpenKey);
+      const favKey = btn.dataset.favOpenKey ?? '';
+      btn.addEventListener('click', () => {
+        const fav = this.explorerMeta.favorites.find((f) => f.key === favKey);
         if (!fav) return;
-        const favProvider = this.providers[fav.provider];
-        if (!favProvider.isConnected()) {
-          this.toast(`${favProvider.label} 연결이 필요합니다.`, true);
-          return;
-        }
         if (fav.isFolder) {
-          this.settings.activeProvider = fav.provider;
-          this.breadcrumbs[fav.provider] = [
-            { id: favProvider.rootId, name: favProvider.shortLabel },
-            { id: fav.id, name: fav.name },
-          ];
-          await this.refreshExplorer();
+          void openFavEntry(favKey, false);
           return;
         }
-        try {
-          const content = await favProvider.readFile(fav.id);
-          await this.openFileOrConvertDocx(fav.provider, fav.parentId, content, fav.path);
-          if (window.innerWidth < 960) {
-            this.settings.sidebarOpen = false;
-            this.applySidebarVisibility();
-          }
-        } catch (err) {
-          this.toast(err instanceof Error ? err.message : '즐겨찾기 파일 열기 실패', true);
+        const clickKey = `fav:${favKey}`;
+        const now = Date.now();
+        if (this.lastSidebarClick?.key === clickKey && now - this.lastSidebarClick.ts < 420) {
+          this.lastSidebarClick = null;
+          void openFavEntry(favKey, false);
+        } else {
+          this.lastSidebarClick = { key: clickKey, ts: now };
+          void openFavEntry(favKey, true);
         }
+      });
+      btn.addEventListener('dblclick', () => {
+        this.lastSidebarClick = null;
+        void openFavEntry(favKey, false);
+      });
+    });
+
+    this.sidebarBodyEl.querySelectorAll<HTMLButtonElement>('[data-fav-pin-key]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.lastSidebarClick = null;
+        void openFavEntry(btn.dataset.favPinKey ?? '', false);
       });
     });
 
@@ -2066,6 +2149,19 @@ export class MaruNoteWebApp {
       }
     });
 
+    const openFileEntry = async (entry: FileEntry, preview: boolean) => {
+      try {
+        const content = await provider.readFile(entry.id);
+        await this.openFileOrConvertDocx(activeId, entry.parentId, content, entry.path, { preview });
+        if (!preview && window.innerWidth < 960) {
+          this.settings.sidebarOpen = false;
+          this.applySidebarVisibility();
+        }
+      } catch (err) {
+        this.toast(err instanceof Error ? err.message : '파일을 불러오지 못했습니다.', true);
+      }
+    };
+
     this.sidebarBodyEl.querySelectorAll<HTMLButtonElement>('[data-entry-id]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const id = btn.dataset.entryId ?? '';
@@ -2083,15 +2179,14 @@ export class MaruNoteWebApp {
           await this.refreshExplorer();
           return;
         }
-        try {
-          const content = await provider.readFile(entry.id);
-          await this.openFileOrConvertDocx(activeId, entry.parentId, content, entry.path);
-          if (window.innerWidth < 960) {
-            this.settings.sidebarOpen = false;
-            this.applySidebarVisibility();
-          }
-        } catch (err) {
-          this.toast(err instanceof Error ? err.message : '파일을 불러오지 못했습니다.', true);
+        const clickKey = `file:${activeId}:${entry.id}`;
+        const now = Date.now();
+        if (this.lastSidebarClick?.key === clickKey && now - this.lastSidebarClick.ts < 420) {
+          this.lastSidebarClick = null;
+          await openFileEntry(entry, false);
+        } else {
+          this.lastSidebarClick = { key: clickKey, ts: now };
+          await openFileEntry(entry, true);
         }
       });
       if (btn.dataset.entryFolder === '1') {
@@ -2104,7 +2199,26 @@ export class MaruNoteWebApp {
           this.breadcrumbs[activeId].push({ id: entry.id, name: entry.name });
           await this.refreshExplorer();
         });
+      } else {
+        btn.addEventListener('dblclick', async () => {
+          const id = btn.dataset.entryId ?? '';
+          const entry = this.explorerEntries.find((e) => e.id === id);
+          if (!entry) return;
+          this.lastSidebarClick = null;
+          await openFileEntry(entry, false);
+        });
       }
+    });
+
+    this.sidebarBodyEl.querySelectorAll<HTMLButtonElement>('[data-pin-entry-id]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.pinEntryId ?? '';
+        const entry = this.explorerEntries.find((item) => item.id === id);
+        if (!entry) return;
+        this.lastSidebarClick = null;
+        void openFileEntry(entry, false);
+      });
     });
   }
 
@@ -2221,14 +2335,21 @@ export class MaruNoteWebApp {
 
     this.sidebarBodyEl.querySelectorAll<HTMLButtonElement>('[data-tag-open-provider]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        void openDoc(
-          btn.dataset.tagOpenProvider as StorageProviderId,
-          btn.dataset.tagOpenId ?? '',
-          btn.dataset.tagOpenName ?? '',
-          true,
-        );
+        const p = btn.dataset.tagOpenProvider as StorageProviderId;
+        const fid = btn.dataset.tagOpenId ?? '';
+        const name = btn.dataset.tagOpenName ?? '';
+        const clickKey = `tag:${p}:${fid}:${name}`;
+        const now = Date.now();
+        if (this.lastSidebarClick?.key === clickKey && now - this.lastSidebarClick.ts < 420) {
+          this.lastSidebarClick = null;
+          void openDoc(p, fid, name, false);
+        } else {
+          this.lastSidebarClick = { key: clickKey, ts: now };
+          void openDoc(p, fid, name, true);
+        }
       });
       btn.addEventListener('dblclick', () => {
+        this.lastSidebarClick = null;
         void openDoc(
           btn.dataset.tagOpenProvider as StorageProviderId,
           btn.dataset.tagOpenId ?? '',
@@ -2241,6 +2362,7 @@ export class MaruNoteWebApp {
     this.sidebarBodyEl.querySelectorAll<HTMLButtonElement>('[data-tag-pin-provider]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
+        this.lastSidebarClick = null;
         void openDoc(
           btn.dataset.tagPinProvider as StorageProviderId,
           btn.dataset.tagPinId ?? '',
@@ -2843,10 +2965,11 @@ export class MaruNoteWebApp {
     });
     this.appModalEl.querySelector('#rep-open-doc')?.addEventListener('click', async () => {
       const filename = `태그_해시_요약_${new Date().toISOString().slice(0, 10)}.md`;
-      const entry = await this.vault.createFile('root', filename, markdown);
+      const vaultParent = this.settings.activeProvider === 'vault' ? this.getCurrentExplorerFolder().parentId : 'root';
+      const entry = await this.vault.createFile(vaultParent, filename, markdown);
       this.openFileContentAsTab(
         'vault',
-        'root',
+        vaultParent,
         { id: entry.id, name: entry.name, mimeType: 'text/markdown; charset=utf-8', kind: 'markdown', text: markdown },
         entry.path,
       );

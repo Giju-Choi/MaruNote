@@ -16,6 +16,9 @@
   - `PublisherDisplayName`: `ARA Soft` · `PFN`: `ARASoft.MaruNote_7kr5p3ar0xy16` · `Store ID`: `9MZPF46RN1H6` · `MSIX Version`: `1.1.2.0`
 - **GitHub 저장소**: https://github.com/Giju-Choi/MaruNote
 - **현재 빌드 버전 (`__version__ = "1.12"`)**: **`MaruNote-Setup-1.12.exe` · `MaruNote-Update-1.12.exe` · `MaruNote-1.12-x64.msix` · `MaruNote-MSIX-Stage-1.12.zip`** 빌드 및 GitHub Releases / Google Drive 동기화 (직전 버전 `v1.11` 기준 기능 보강 `+0.01` 정책 적용)
+- **미배포(데스크톱 `v1.13` 대기 · 웹 PWA 자동 배포 반영) 개선 사항**:
+  - **좌측 `[폴더]`/`[즐겨찾기]`(웹 `[파일]`) 파일 단일 클릭 `[미리보기]` · `열기`/더블클릭/`Enter` 핀 고정 통일**: 기존 `[태그]`에만 적용되어 있던 재사용 단일 `[미리보기]` 탭 UX를 폴더 탐색기·즐겨찾기 전체로 확장(PDF·변환 문서 포함, 탭 종류 간 교차 교체 지원, `Ctrl`/`Shift` 다중 선택 + `열기 (N)`, 웹 `lastSidebarClick` 420ms 더블클릭 보정 · 비마크다운 미리보기 `탭에 고정` 바 표시) ([md_editor/toc_panel.py](md_editor/toc_panel.py), [md_editor/app.py](md_editor/app.py), [md_editor/pdf_tab.py](md_editor/pdf_tab.py), [md_editor/document_tab.py](md_editor/document_tab.py), [web/src/ui/app.ts](web/src/ui/app.ts))
+  - **저장 시 왼쪽 폴더 기본 저장 위치 지정 및 자동 새로고침**: 새 문서·다른 이름으로 저장·HTML 내보내기·PDF 저장/페이지 추출·비교 사본 저장의 기본 폴더를 현재 좌측 탐색기 폴더로 자동 지정하고 해당 폴더 저장 시 목록을 즉시 갱신(웹 PWA 로컬 오픈 폴더·보관함·클라우드 현재 폴더 포함, `내 컴퓨터` 뷰에서는 기존 경로/홈으로 폴백) ([md_editor/app.py](md_editor/app.py), [md_editor/pdf_tab.py](md_editor/pdf_tab.py), [md_editor/compare_tab.py](md_editor/compare_tab.py), [web/src/storage/localProvider.ts](web/src/storage/localProvider.ts), [web/src/ui/app.ts](web/src/ui/app.ts))
 - **`v1.12` 주요 반영 사항**:
   - **`.json` 파일 네이티브 열기 · 편집 · 저장 · 구문 강조 · 목차 · 비교 지원**: `CODE_TEXT_EXTENSIONS`/`CODE_EXT_TO_LANG` 등록, 전용 `_tokenize_json_line()`(키·문자열·숫자·`true`/`false`/`null` 색상 구분, Tab 2칸 들여쓰기, `jsonc` 별칭), `extract_code_toc()` 상위/하위 키 추출(최대 200개), `file_json` `{}` 앰버 아이콘, `JSON 편집`/`JSON 읽기 전용` 모드 표시, 열기/저장/비교 필터·드래그 앤 드롭·MSIX 파일 연결(`AppxManifest.xml`) 추가 및 웹 PWA `application/json` MIME 인식 보강
 - **`v1.11` 주요 반영 사항**:
