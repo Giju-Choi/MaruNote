@@ -362,6 +362,12 @@ ICONS: dict[str, str] = {
         '<path d="M10.2 11.5c-1 0-1.2.6-1.2 1.3v.9c0 .5-.4.9-.9.9.5 0 .9.4.9.9v.9c0 .7.2 1.3 1.2 1.3"/>'
         '<path d="M13.8 11.5c1 0 1.2.6 1.2 1.3v.9c0 .5.4.9.9.9-.5 0-.9.4-.9.9v.9c0 .7-.2 1.3-1.2 1.3"/>'
     ),
+    "file_pptx": (
+        '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>'
+        '<polyline points="14 2 14 8 20 8"/>'
+        '<path d="M9.5 17.5v-5.5h3a1.8 1.8 0 0 1 0 3.6h-3"/>'
+        '<line x1="8" y1="17.5" x2="11" y2="17.5"/>'
+    ),
     "pointer": (
         '<path d="M5 3l14 9-6.2 1.8L10 20 5 3z"/>'
     ),
@@ -494,6 +500,8 @@ def file_ext_icon_spec(path_or_ext: str | Path, is_dark: bool = False) -> tuple[
         return "file_pdf", "#F87171" if is_dark else "#DC2626"
     if suffix == ".docx":
         return "file_word", "#3B82F6" if is_dark else "#1D4ED8"
+    if suffix in (".pptx", ".ppt"):
+        return "file_pptx", "#FB923C" if is_dark else "#D24726"
     if suffix in (".html", ".htm"):
         return "file_code", "#FB923C" if is_dark else "#EA580C"
     if suffix in (".csv", ".tsv"):

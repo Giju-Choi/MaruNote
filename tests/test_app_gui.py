@@ -3344,6 +3344,88 @@ def test_save_dialogs_default_to_left_folder_explorer(qapp, tmp_path, monkeypatc
         _close_cleanly(win)
 
 
+def test_open_pptx_and_tsv_preview_pin_and_clean_save_as_title(qapp, tmp_path, monkeypatch):
+    import zipfile
+    from PySide6.QtWidgets import QFileDialog
+
+    src_dir = tmp_path / "src"
+    save_dir = tmp_path / "save"
+    src_dir.mkdir()
+    save_dir.mkdir()
+
+    pptx_path = src_dir / "roadmap.pptx"
+    with zipfile.ZipFile(pptx_path, "w") as zf:
+        zf.writestr(
+            "ppt/presentation.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>',
+        )
+        zf.writestr(
+            "ppt/_rels/presentation.xml.rels",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Target="slides/slide1.xml"/></Relationships>',
+        )
+        zf.writestr(
+            "ppt/slides/slide1.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            '<p:cSld><p:spTree><p:sp>'
+            '<p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
+            '<p:txBody><a:p><a:r><a:t>2027 계획</a:t></a:r></a:p></p:txBody>'
+            '</p:sp><p:sp>'
+            '<p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>'
+            '<p:txBody><a:p><a:r><a:t>핵심 목표</a:t></a:r></a:p></p:txBody>'
+            '</p:sp></p:spTree></p:cSld></p:sld>',
+        )
+
+    tsv_path = src_dir / "metrics.tsv"
+    tsv_path.write_text("지표\t값\n사용자\t100\n", encoding="utf-8")
+
+    captured: list[str] = []
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (captured.append(str(a[2])) or ("", "")))
+
+    win = _make_window(tmp_path)
+    try:
+        win.toc_panel.set_folder(save_dir)
+        QApplication.processEvents()
+
+        # Preview PPTX -> clean reusable preview tab
+        assert win.open_file(pptx_path, preview=True)
+        QApplication.processEvents()
+        assert win.current_tab.is_preview is True
+        assert win.current_tab.is_dirty is False
+        assert "## 슬라이드 1 — 2027 계획" in win.current_tab.current_markdown()
+        assert "- 핵심 목표" in win.current_tab.current_markdown()
+        assert win.current_tab.display_title() == "roadmap.md (PowerPoint)"
+
+        # Save As strips " (PowerPoint)" and defaults to left save_dir
+        captured.clear()
+        win.save_file_as()
+        assert len(captured) == 1
+        assert Path(captured[0]).resolve() == (save_dir / "roadmap.md").resolve()
+
+        # Preview TSV reuses the same preview tab
+        tab_count_before = len(win._tabs)
+        assert win.open_file(tsv_path, preview=True)
+        QApplication.processEvents()
+        assert len(win._tabs) == tab_count_before
+        assert win.current_tab.is_preview is True
+        assert "| 지표 | 값 |" in win.current_tab.current_markdown()
+
+        # Pin PPTX by opening normally
+        assert win.open_file(pptx_path, preview=True)
+        assert win.open_file(pptx_path, preview=False)
+        assert win.current_tab.is_preview is False
+        assert len(win._tabs) == tab_count_before
+    finally:
+        _close_cleanly(win)
+
+
+
 
 
 

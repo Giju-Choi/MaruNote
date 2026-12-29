@@ -1,4 +1,12 @@
-import { classifyFileKind, getMimeTypeForFilename, isDocxFilename, isSupportedFilename } from '../core/fileTypes';
+import { decodeUploadedTextBytes } from '../core/docImportCodec';
+import {
+  classifyFileKind,
+  getMimeTypeForFilename,
+  isBinaryDocumentFilename,
+  isCsvOrTsvFilename,
+  isHtmlFilename,
+  isSupportedFilename,
+} from '../core/fileTypes';
 import type { FileContent, FileEntry } from '../core/types';
 import {
   generateState,
@@ -158,13 +166,23 @@ export class GoogleDriveProvider implements StorageProvider {
     );
     if (!contentRes.ok) throw new Error(`Google Drive 파일 열기 실패 (${contentRes.status})`);
     const kind = classifyFileKind(meta.name, meta.mimeType);
-    if (kind === 'pdf' || isDocxFilename(meta.name, meta.mimeType)) {
+    if (isBinaryDocumentFilename(meta.name, meta.mimeType)) {
       return {
         id: meta.id,
         name: meta.name,
         mimeType: meta.mimeType,
         kind,
         bytes: new Uint8Array(await contentRes.arrayBuffer()),
+        modifiedAt: meta.modifiedTime,
+      };
+    }
+    if (isHtmlFilename(meta.name, meta.mimeType) || isCsvOrTsvFilename(meta.name, meta.mimeType)) {
+      return {
+        id: meta.id,
+        name: meta.name,
+        mimeType: meta.mimeType,
+        kind,
+        text: decodeUploadedTextBytes(new Uint8Array(await contentRes.arrayBuffer())),
         modifiedAt: meta.modifiedTime,
       };
     }

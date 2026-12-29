@@ -1,4 +1,12 @@
-import { classifyFileKind, getMimeTypeForFilename, isDocxFilename, isSupportedFilename } from '../core/fileTypes';
+import { decodeUploadedTextBytes } from '../core/docImportCodec';
+import {
+  classifyFileKind,
+  getMimeTypeForFilename,
+  isBinaryDocumentFilename,
+  isCsvOrTsvFilename,
+  isHtmlFilename,
+  isSupportedFilename,
+} from '../core/fileTypes';
 import type { FileContent, FileEntry } from '../core/types';
 import {
   generateCodeChallenge,
@@ -238,13 +246,22 @@ export class DropboxProvider implements StorageProvider {
     const name = filePath.split('/').filter(Boolean).pop() ?? 'document.md';
     const mimeType = getMimeTypeForFilename(name);
     const kind = classifyFileKind(name, mimeType);
-    if (kind === 'pdf' || isDocxFilename(name, mimeType)) {
+    if (isBinaryDocumentFilename(name, mimeType)) {
       return {
         id: filePath,
         name,
         mimeType,
         kind,
         bytes: new Uint8Array(await res.arrayBuffer()),
+      };
+    }
+    if (isHtmlFilename(name, mimeType) || isCsvOrTsvFilename(name, mimeType)) {
+      return {
+        id: filePath,
+        name,
+        mimeType,
+        kind,
+        text: decodeUploadedTextBytes(new Uint8Array(await res.arrayBuffer())),
       };
     }
     return {

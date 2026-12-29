@@ -1,4 +1,15 @@
-import { classifyFileKind, DOCX_MIME, FILE_ACCEPT_ATTR, getMimeTypeForFilename, isDocxFilename, isSupportedFilename } from '../core/fileTypes';
+import { decodeUploadedTextBytes } from '../core/docImportCodec';
+import {
+  classifyFileKind,
+  DOCX_MIME,
+  FILE_ACCEPT_ATTR,
+  getMimeTypeForFilename,
+  isBinaryDocumentFilename,
+  isCsvOrTsvFilename,
+  isHtmlFilename,
+  isSupportedFilename,
+  PPTX_MIME,
+} from '../core/fileTypes';
 import { downloadBlob } from '../core/exporter';
 import type { FileContent, FileEntry } from '../core/types';
 import type { StorageProvider } from './provider';
@@ -52,13 +63,17 @@ export class LocalProvider implements StorageProvider {
         multiple: true,
         types: [
           {
-            description: '지원 문서 (MD, TXT, 코드, PDF, DOCX)',
+            description: '지원 문서 (MD, TXT, 코드, PDF, DOCX, PPTX, HTML, CSV/TSV)',
             accept: {
               'text/markdown': ['.md', '.markdown', '.mdown', '.mdx'],
-              'text/plain': ['.txt', '.sql', '.py', '.bat', '.cmd', '.yaml', '.yml', '.csv', '.xml'],
+              'text/plain': ['.txt', '.sql', '.py', '.bat', '.cmd', '.yaml', '.yml', '.xml', '.log', '.ini'],
               'application/json': ['.json'],
               'application/pdf': ['.pdf'],
               [DOCX_MIME]: ['.docx'],
+              [PPTX_MIME]: ['.pptx'],
+              'text/html': ['.html', '.htm'],
+              'text/csv': ['.csv'],
+              'text/tab-separated-values': ['.tsv'],
             },
           },
         ],
@@ -138,9 +153,14 @@ export class LocalProvider implements StorageProvider {
   private async readFileObject(id: string, file: File): Promise<FileContent> {
     const mimeType = file.type || getMimeTypeForFilename(file.name);
     const kind = classifyFileKind(file.name, mimeType);
-    if (kind === 'pdf' || isDocxFilename(file.name, mimeType)) {
+    if (isBinaryDocumentFilename(file.name, mimeType)) {
       const buf = await file.arrayBuffer();
       return { id, name: file.name, mimeType, kind, bytes: new Uint8Array(buf), modifiedAt: new Date(file.lastModified).toISOString() };
+    }
+    if (isHtmlFilename(file.name, mimeType) || isCsvOrTsvFilename(file.name, mimeType)) {
+      const buf = await file.arrayBuffer();
+      const text = decodeUploadedTextBytes(new Uint8Array(buf));
+      return { id, name: file.name, mimeType, kind, text, modifiedAt: new Date(file.lastModified).toISOString() };
     }
     const text = await file.text();
     return { id, name: file.name, mimeType, kind, text, modifiedAt: new Date(file.lastModified).toISOString() };

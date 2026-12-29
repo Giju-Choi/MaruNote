@@ -1,7 +1,18 @@
 import { getCodeLanguageLabel, highlightCodeHtml } from '../core/codeHighlighter';
+import {
+  importDelimitedTextToMarkdown,
+  importHtmlToMarkdown,
+  importPptxBytesToMarkdown,
+} from '../core/docImportCodec';
 import { importDocxBytesToMarkdown } from '../core/docxCodec';
 import { exportDocxFile, exportDocument } from '../core/exporter';
-import { getFileBadge, isDocxFilename } from '../core/fileTypes';
+import {
+  getFileBadge,
+  isCsvOrTsvFilename,
+  isDocxFilename,
+  isHtmlFilename,
+  isPptxFilename,
+} from '../core/fileTypes';
 import { APP_LOGO_SVG, iconSvg } from '../core/icons';
 import { highlightRawDocumentLines } from '../core/markdownHighlighter';
 import {
@@ -942,10 +953,15 @@ export class MaruNoteWebApp {
     parentId: string,
     file: FileContent,
     displayPath?: string,
-    options?: { preview?: boolean },
+    options?: { preview?: boolean; isEphemeral?: boolean; dirty?: boolean },
   ): void {
     const wantsPreview = Boolean(options?.preview);
-    const existing = this.tabs.find((t) => t.provider === provider && t.fileId === file.id);
+    const wantsEphemeral = Boolean(options?.isEphemeral);
+    const wantsDirty = Boolean(options?.dirty);
+    const resolvedPath = displayPath ?? `${SOURCE_BADGES[provider].label}/${file.name}`;
+    const existing = this.tabs.find((t) =>
+      file.id ? (t.provider === provider && t.fileId === file.id) : (t.isEphemeral && t.displayPath === resolvedPath),
+    );
     if (existing) {
       if (!wantsPreview && existing.isPreview) {
         existing.isPreview = false;
@@ -958,7 +974,6 @@ export class MaruNoteWebApp {
 
     const text = file.text ?? '';
     const defaultMode: EditorMode = file.kind === 'markdown' ? 'wysiwyg' : 'raw';
-    const resolvedPath = displayPath ?? `${SOURCE_BADGES[provider].label}/${file.name}`;
 
     if (wantsPreview) {
       const prevTab = this.tabs.find((t) => t.isPreview && !t.dirty);
@@ -974,15 +989,15 @@ export class MaruNoteWebApp {
         prevTab.displayPath = resolvedPath;
         prevTab.kind = file.kind;
         prevTab.content = text;
-        prevTab.savedContent = text;
+        prevTab.savedContent = wantsDirty ? '' : text;
         prevTab.pdfBytes = file.bytes;
-        prevTab.dirty = false;
+        prevTab.dirty = wantsDirty;
         prevTab.mode = defaultMode;
         prevTab.tags = file.kind === 'markdown' ? extractAllTags(text) : [];
         prevTab.scrollRatio = 0;
         prevTab.pdfPage = 1;
         prevTab.pdfZoom = 1.2;
-        prevTab.isEphemeral = false;
+        prevTab.isEphemeral = wantsEphemeral;
         prevTab.isPreview = true;
         this.activeTabId = prevTab.tabId;
         this.schedulePersist();
@@ -1000,14 +1015,15 @@ export class MaruNoteWebApp {
       displayPath: resolvedPath,
       kind: file.kind,
       content: text,
-      savedContent: text,
+      savedContent: wantsDirty ? '' : text,
       pdfBytes: file.bytes,
-      dirty: false,
+      dirty: wantsDirty,
       mode: defaultMode,
       tags: file.kind === 'markdown' ? extractAllTags(text) : [],
       scrollRatio: 0,
       pdfPage: 1,
       pdfZoom: 1.2,
+      isEphemeral: wantsEphemeral,
       isPreview: wantsPreview,
     };
     this.tabs.push(tab);
@@ -1066,33 +1082,111 @@ export class MaruNoteWebApp {
     this.wysiwyg.focus();
   }
 
-  private async openFileOrConvertDocx(
+  private async openFileOrConvertDocument(
     provider: StorageProviderId,
     parentId: string,
     file: FileContent,
     displayPath?: string,
     options?: { preview?: boolean },
   ): Promise<boolean> {
+    const wantsPreview = Boolean(options?.preview);
+    const sourcePath = displayPath ?? `${SOURCE_BADGES[provider].label}/${file.name}`;
+    let badge = '';
+    let md = '';
+    let summary = '';
+
     if (isDocxFilename(file.name, file.mimeType) && file.bytes) {
-      this.toast('Word (.docx) 문서를 마크다운으로 변환하는 중...');
-      const md = await importDocxBytesToMarkdown(file.bytes, file.name);
-      const mdName = file.name.replace(/\.docx$/i, '') + '.md';
-      const vaultParent = this.settings.activeProvider === 'vault' ? this.getCurrentExplorerFolder().parentId : 'root';
-      const entry = await this.vault.createFile(vaultParent, mdName, md);
-      this.openFileContentAsTab(
-        'vault',
-        vaultParent,
-        { id: entry.id, name: entry.name, mimeType: 'text/markdown; charset=utf-8', kind: 'markdown', text: md },
-        entry.path,
-        options,
-      );
-      await this.refreshVaultTagCache();
-      if (this.settings.activeProvider === 'vault') {
-        await this.refreshExplorer();
+      badge = 'Word';
+      const existingPath = `${sourcePath} (${badge} 변환)`;
+      const existingTab = this.tabs.find((t) => t.isEphemeral && t.displayPath === existingPath);
+      if (existingTab) {
+        if (!wantsPreview && existingTab.isPreview) {
+          existingTab.isPreview = false;
+          this.schedulePersist();
+        }
+        this.activeTabId = existingTab.tabId;
+        this.renderAll();
+        return true;
       }
-      this.toast(`"${mdName}"(으)로 변환하여 열었습니다.`);
+      this.toast('Word (.docx) 문서를 마크다운으로 변환하는 중...');
+      md = await importDocxBytesToMarkdown(file.bytes, file.name);
+      summary = '변환 완료';
+    } else if (isPptxFilename(file.name, file.mimeType) && file.bytes) {
+      badge = 'PowerPoint';
+      const existingPath = `${sourcePath} (${badge} 변환)`;
+      const existingTab = this.tabs.find((t) => t.isEphemeral && t.displayPath === existingPath);
+      if (existingTab) {
+        if (!wantsPreview && existingTab.isPreview) {
+          existingTab.isPreview = false;
+          this.schedulePersist();
+        }
+        this.activeTabId = existingTab.tabId;
+        this.renderAll();
+        return true;
+      }
+      this.toast('PowerPoint (.pptx) 문서를 마크다운으로 변환하는 중...');
+      const res = await importPptxBytesToMarkdown(file.bytes, file.name);
+      md = res.markdown;
+      summary = res.summary;
+    } else if (isHtmlFilename(file.name, file.mimeType)) {
+      badge = 'HTML';
+      const existingPath = `${sourcePath} (${badge} 변환)`;
+      const existingTab = this.tabs.find((t) => t.isEphemeral && t.displayPath === existingPath);
+      if (existingTab) {
+        if (!wantsPreview && existingTab.isPreview) {
+          existingTab.isPreview = false;
+          this.schedulePersist();
+        }
+        this.activeTabId = existingTab.tabId;
+        this.renderAll();
+        return true;
+      }
+      const res = importHtmlToMarkdown(file.text ?? '', file.name);
+      md = res.markdown;
+      summary = res.summary;
+    } else if (isCsvOrTsvFilename(file.name, file.mimeType)) {
+      badge = file.name.toLowerCase().endsWith('.tsv') ? 'TSV' : 'CSV';
+      const existingPath = `${sourcePath} (${badge} 변환)`;
+      const existingTab = this.tabs.find((t) => t.isEphemeral && t.displayPath === existingPath);
+      if (existingTab) {
+        if (!wantsPreview && existingTab.isPreview) {
+          existingTab.isPreview = false;
+          this.schedulePersist();
+        }
+        this.activeTabId = existingTab.tabId;
+        this.renderAll();
+        return true;
+      }
+      const res = importDelimitedTextToMarkdown(file.text ?? '', file.name);
+      md = res.markdown;
+      summary = res.summary;
+    }
+
+    if (badge) {
+      const mdName = file.name.replace(/\.[^.]+$/, '') + '.md';
+      const { provider: targetProvider, parentId: targetParent } = this.getCurrentExplorerFolder();
+      const saveProvider: StorageProviderId =
+        targetProvider === 'vault'
+        || !this.providers[targetProvider].isConnected()
+        || (targetProvider === 'local' && !this.local.hasDirectoryHandle(targetParent))
+          ? 'vault'
+          : targetProvider;
+      const saveParent = saveProvider === targetProvider ? targetParent : 'root';
+      this.openFileContentAsTab(
+        saveProvider,
+        saveParent,
+        { id: '', name: mdName, mimeType: 'text/markdown; charset=utf-8', kind: 'markdown', text: md },
+        `${sourcePath} (${badge} 변환)`,
+        { preview: wantsPreview, isEphemeral: true, dirty: !wantsPreview },
+      );
+      this.toast(
+        wantsPreview
+          ? `미리보기 (${badge}): ${file.name} (${summary}) — Ctrl+S로 저장 가능`
+          : `${badge} 변환 완료 (${summary}): "${mdName}" — Ctrl+S로 저장 가능`,
+      );
       return true;
     }
+
     this.openFileContentAsTab(provider, parentId, file, displayPath, options);
     return false;
   }
@@ -1103,7 +1197,7 @@ export class MaruNoteWebApp {
       if (opened.length === 0) return;
       let convertedAny = false;
       for (const item of opened) {
-        const wasConverted = await this.openFileOrConvertDocx('local', this.local.rootId, item, `로컬/${item.name}`);
+        const wasConverted = await this.openFileOrConvertDocument('local', this.local.rootId, item, `로컬/${item.name}`);
         if (wasConverted) convertedAny = true;
       }
       if (this.settings.activeProvider === 'local') {
@@ -2037,7 +2131,7 @@ export class MaruNoteWebApp {
       }
       try {
         const content = await favProvider.readFile(fav.id);
-        await this.openFileOrConvertDocx(fav.provider, fav.parentId, content, fav.path, { preview });
+        await this.openFileOrConvertDocument(fav.provider, fav.parentId, content, fav.path, { preview });
         if (!preview && window.innerWidth < 960) {
           this.settings.sidebarOpen = false;
           this.applySidebarVisibility();
@@ -2152,7 +2246,7 @@ export class MaruNoteWebApp {
     const openFileEntry = async (entry: FileEntry, preview: boolean) => {
       try {
         const content = await provider.readFile(entry.id);
-        await this.openFileOrConvertDocx(activeId, entry.parentId, content, entry.path, { preview });
+        await this.openFileOrConvertDocument(activeId, entry.parentId, content, entry.path, { preview });
         if (!preview && window.innerWidth < 960) {
           this.settings.sidebarOpen = false;
           this.applySidebarVisibility();

@@ -1,10 +1,13 @@
-"""Convert external document formats (PDF, Word DOCX, HTML, CSV/TSV) into editable Markdown."""
+"""Convert external document formats (PDF, Word DOCX, PowerPoint PPTX, HTML, CSV/TSV) into editable Markdown."""
 
 from __future__ import annotations
 
 import csv
 import io
+import posixpath
 import re
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Optional
 
@@ -21,7 +24,7 @@ MARKDOWN_EXTENSIONS = {".md", ".markdown", ".mdown", ".mkd", ".mdx"}
 CODE_TEXT_EXTENSIONS = {".sql", ".py", ".bat", ".cmd", ".json"}
 CODE_EXT_TO_LANG = {".sql": "sql", ".py": "python", ".bat": "batch", ".cmd": "batch", ".json": "json"}
 NATIVE_TEXT_EXTENSIONS = MARKDOWN_EXTENSIONS | {".txt"} | CODE_TEXT_EXTENSIONS
-CONVERTIBLE_EXTENSIONS = {".pdf", ".docx", ".html", ".htm", ".csv", ".tsv"}
+CONVERTIBLE_EXTENSIONS = {".pdf", ".docx", ".pptx", ".html", ".htm", ".csv", ".tsv"}
 ALL_OPEN_EXTENSIONS = NATIVE_TEXT_EXTENSIONS | CONVERTIBLE_EXTENSIONS
 
 
@@ -576,12 +579,383 @@ def csv_to_markdown(csv_path: str | Path) -> tuple[str, str]:
 
 
 # ---------------------------------------------------------------------------
+# PowerPoint (.pptx) -> Markdown (stdlib zipfile + xml.etree.ElementTree)
+# ---------------------------------------------------------------------------
+
+
+_PPTX_SKIP_PH_TYPES = {"sldnum", "ftr", "dt", "hdr"}
+
+
+def _xml_local(tag: str) -> str:
+    if "}" in tag:
+        return tag.rsplit("}", 1)[1]
+    return tag
+
+
+def _xml_attr(el: ET.Element, local_name: str) -> Optional[str]:
+    if local_name in el.attrib:
+        return el.attrib[local_name]
+    for k, v in el.attrib.items():
+        if _xml_local(k) == local_name:
+            return v
+    return None
+
+
+def _xml_children(el: ET.Element, local_name: str) -> list[ET.Element]:
+    return [ch for ch in el if _xml_local(ch.tag) == local_name]
+
+
+def _xml_child(el: ET.Element, local_name: str) -> Optional[ET.Element]:
+    for ch in el:
+        if _xml_local(ch.tag) == local_name:
+            return ch
+    return None
+
+
+def _parse_ooxml_rels(zf: zipfile.ZipFile, rels_path: str, base_dir: str) -> tuple[dict[str, str], Optional[str]]:
+    """Parse OOXML .rels file into (id -> target map, notesSlide normalized path)."""
+    names_ci = {n.lower(): n for n in zf.namelist()}
+    actual = names_ci.get(rels_path.lower())
+    if not actual:
+        return {}, None
+    try:
+        root = ET.fromstring(zf.read(actual))
+    except ET.ParseError:
+        return {}, None
+    targets: dict[str, str] = {}
+    notes_path: Optional[str] = None
+    for rel in _xml_children(root, "Relationship"):
+        rid = _xml_attr(rel, "Id") or ""
+        target = (_xml_attr(rel, "Target") or "").strip()
+        rel_type = (_xml_attr(rel, "Type") or "").strip()
+        target_mode = (_xml_attr(rel, "TargetMode") or "").strip().lower()
+        if not rid or not target:
+            continue
+        if target_mode == "external" or re.match(r"^[a-zA-Z][a-zA-Z0-9+.\-]*:", target):
+            targets[rid] = target
+        else:
+            norm = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join(base_dir, target))
+            targets[rid] = norm
+            if rel_type.endswith("/notesSlide") and notes_path is None:
+                notes_path = norm
+    return targets, notes_path
+
+
+def _resolve_pptx_slide_paths(zf: zipfile.ZipFile) -> list[str]:
+    names_ci = {n.lower(): n for n in zf.namelist()}
+    pres_actual = names_ci.get("ppt/presentation.xml")
+    if pres_actual:
+        pres_rels, _ = _parse_ooxml_rels(zf, "ppt/_rels/presentation.xml.rels", "ppt")
+        try:
+            pres_root = ET.fromstring(zf.read(pres_actual))
+            sld_id_lst = _xml_child(pres_root, "sldIdLst")
+            if sld_id_lst is not None:
+                ordered: list[str] = []
+                for sld_id in _xml_children(sld_id_lst, "sldId"):
+                    rid = _xml_attr(sld_id, "id")
+                    # Prefer r:id (namespaced) over numeric slide id attribute
+                    r_id = None
+                    for k, v in sld_id.attrib.items():
+                        if "}" in k and _xml_local(k) == "id":
+                            r_id = v
+                            break
+                    target = pres_rels.get(r_id or "") or pres_rels.get(rid or "")
+                    if target and target.lower() in names_ci:
+                        ordered.append(names_ci[target.lower()])
+                if ordered:
+                    return ordered
+        except ET.ParseError:
+            pass
+
+    fallback: list[tuple[int, str]] = []
+    for name in zf.namelist():
+        m = re.fullmatch(r"ppt/slides/slide(\d+)\.xml", name, flags=re.IGNORECASE)
+        if m:
+            fallback.append((int(m.group(1)), name))
+    fallback.sort(key=lambda item: item[0])
+    return [n for _, n in fallback]
+
+
+def _pptx_run_to_md(run_el: ET.Element, hlink_map: dict[str, str], is_heading: bool = False) -> str:
+    t_el = _xml_child(run_el, "t")
+    txt = t_el.text if (t_el is not None and t_el.text is not None) else ""
+    if not txt:
+        return ""
+    r_pr = _xml_child(run_el, "rPr")
+    href = ""
+    rendered = txt
+    if r_pr is not None:
+        hlink = _xml_child(r_pr, "hlinkClick")
+        if hlink is not None:
+            for k, v in hlink.attrib.items():
+                if _xml_local(k) == "id" and v in hlink_map:
+                    cand = hlink_map[v]
+                    if cand.lower().startswith(("http://", "https://", "mailto:")):
+                        href = cand
+                    break
+        italic = (_xml_attr(r_pr, "i") or "") in ("1", "true", "on")
+        bold = (_xml_attr(r_pr, "b") or "") in ("1", "true", "on")
+        strike_val = (_xml_attr(r_pr, "strike") or "").lower()
+        strike = strike_val not in ("", "nostrike")
+        u_val = (_xml_attr(r_pr, "u") or "").lower()
+        underline = u_val not in ("", "none")
+
+        if italic:
+            rendered = _wrap_inline(rendered, "*", "*")
+        if bold and not is_heading:
+            rendered = _wrap_inline(rendered, "**", "**")
+        if strike:
+            rendered = _wrap_inline(rendered, "~~", "~~")
+        if underline and not href:
+            rendered = _wrap_inline(rendered, "<u>", "</u>")
+    if href:
+        return f"[{rendered.strip() or href}]({href})"
+    return rendered
+
+
+def _pptx_paragraph_to_md(
+    p_el: ET.Element,
+    hlink_map: dict[str, str],
+    *,
+    is_heading: bool = False,
+    allow_body_bullet_default: bool = False,
+) -> tuple[str, str]:
+    """Return (text_or_md_line, raw_plain_text) for a DrawingML a:p element."""
+    parts: list[str] = []
+    plain_parts: list[str] = []
+    for ch in p_el:
+        loc = _xml_local(ch.tag)
+        if loc in ("r", "fld"):
+            t_el = _xml_child(ch, "t")
+            if t_el is not None and t_el.text:
+                plain_parts.append(t_el.text)
+            parts.append(_pptx_run_to_md(ch, hlink_map, is_heading=is_heading))
+        elif loc == "br":
+            plain_parts.append("\n")
+            parts.append("  \n")
+    raw_plain = "".join(plain_parts).strip()
+    inline = "".join(parts).strip()
+    if not inline:
+        return "", ""
+    if is_heading:
+        return inline, raw_plain
+
+    p_pr = _xml_child(p_el, "pPr")
+    lvl = 0
+    prefix = ""
+    if p_pr is not None:
+        lvl_str = _xml_attr(p_pr, "lvl") or "0"
+        if lvl_str.isdigit():
+            lvl = max(0, min(6, int(lvl_str)))
+        indent = "  " * lvl
+        if _xml_child(p_pr, "buNone") is not None:
+            prefix = indent
+        elif _xml_child(p_pr, "buAutoNum") is not None:
+            prefix = f"{indent}1. "
+        elif _xml_child(p_pr, "buChar") is not None or _xml_child(p_pr, "buBlip") is not None or lvl > 0:
+            prefix = f"{indent}- "
+        elif allow_body_bullet_default:
+            prefix = f"{indent}- "
+    elif allow_body_bullet_default:
+        prefix = "- "
+    return f"{prefix}{inline}", raw_plain
+
+
+def _pptx_placeholder_type(sp_el: ET.Element) -> str:
+    nv_sp_pr = _xml_child(sp_el, "nvSpPr")
+    if nv_sp_pr is None:
+        return ""
+    nv_pr = _xml_child(nv_sp_pr, "nvPr")
+    if nv_pr is None:
+        return ""
+    ph = _xml_child(nv_pr, "ph")
+    if ph is None:
+        return ""
+    return (_xml_attr(ph, "type") or "body").strip().lower()
+
+
+def _pptx_table_to_md(tbl_el: ET.Element, hlink_map: dict[str, str]) -> str:
+    matrix: list[list[str]] = []
+    max_cols = 0
+    for tr in _xml_children(tbl_el, "tr"):
+        row_vals: list[str] = []
+        for tc in _xml_children(tr, "tc"):
+            tx_body = _xml_child(tc, "txBody")
+            cell_lines: list[str] = []
+            if tx_body is not None:
+                for p_el in _xml_children(tx_body, "p"):
+                    line, _ = _pptx_paragraph_to_md(p_el, hlink_map, is_heading=False, allow_body_bullet_default=False)
+                    if line:
+                        cell_lines.append(line)
+            row_vals.append(_escape_table_cell("\n".join(cell_lines)))
+        if row_vals:
+            max_cols = max(max_cols, len(row_vals))
+            matrix.append(row_vals)
+    if not matrix or max_cols == 0:
+        return ""
+    for row in matrix:
+        while len(row) < max_cols:
+            row.append("")
+    out = ["| " + " | ".join(matrix[0]) + " |", "| " + " | ".join(["---"] * max_cols) + " |"]
+    for row in matrix[1:]:
+        out.append("| " + " | ".join(row) + " |")
+    return "\n".join(out)
+
+
+def _walk_pptx_shapes(
+    container: ET.Element,
+    hlink_map: dict[str, str],
+    titles: list[str],
+    subtitles: list[str],
+    blocks: list[str],
+    counts: dict[str, int],
+) -> None:
+    for child in container:
+        loc = _xml_local(child.tag)
+        if loc == "grpSp":
+            _walk_pptx_shapes(child, hlink_map, titles, subtitles, blocks, counts)
+        elif loc == "sp":
+            ph_type = _pptx_placeholder_type(child)
+            if ph_type in _PPTX_SKIP_PH_TYPES:
+                continue
+            tx_body = _xml_child(child, "txBody")
+            if tx_body is None:
+                continue
+            if ph_type in ("title", "ctrtitle"):
+                t_parts: list[str] = []
+                for p_el in _xml_children(tx_body, "p"):
+                    _, plain = _pptx_paragraph_to_md(p_el, hlink_map, is_heading=True)
+                    if plain:
+                        t_parts.append(plain.replace("\n", " "))
+                if t_parts:
+                    titles.append(" ".join(t_parts).strip())
+            elif ph_type == "subtitle":
+                for p_el in _xml_children(tx_body, "p"):
+                    line, _ = _pptx_paragraph_to_md(p_el, hlink_map, is_heading=True)
+                    if line:
+                        subtitles.append(line)
+            else:
+                is_body_ph = ph_type == "body"
+                para_lines: list[str] = []
+                for p_el in _xml_children(tx_body, "p"):
+                    line, _ = _pptx_paragraph_to_md(
+                        p_el,
+                        hlink_map,
+                        is_heading=False,
+                        allow_body_bullet_default=is_body_ph,
+                    )
+                    if line:
+                        para_lines.append(line)
+                if para_lines:
+                    blocks.append("\n".join(para_lines))
+        elif loc == "graphicFrame":
+            for desc in child.iter():
+                if _xml_local(desc.tag) == "tbl":
+                    tbl_md = _pptx_table_to_md(desc, hlink_map)
+                    if tbl_md:
+                        blocks.append(tbl_md)
+                        counts["tables"] += 1
+
+
+def pptx_to_markdown(pptx_path: str | Path) -> tuple[str, str]:
+    """Convert a .pptx file into structured Markdown slides (titles, bullets, tables, notes)."""
+    p = Path(pptx_path)
+    if not p.exists() or not p.is_file():
+        raise DocImportError(f"PowerPoint 파일을 찾을 수 없습니다: {p}")
+    if p.suffix.lower() == ".ppt":
+        raise DocImportError(
+            ".ppt(구형 바이너리 PowerPoint) 형식은 직접 열 수 없습니다. PowerPoint에서 .pptx로 저장한 뒤 열어 주세요."
+        )
+
+    try:
+        zf = zipfile.ZipFile(p, "r")
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise DocImportError(f"PowerPoint(.pptx) 파일을 여는 데 실패했습니다: {exc}") from exc
+
+    with zf:
+        slide_paths = _resolve_pptx_slide_paths(zf)
+        if not slide_paths:
+            raise DocImportError("슬라이드를 찾을 수 없는 PowerPoint(.pptx) 파일입니다.")
+
+        names_ci = {n.lower(): n for n in zf.namelist()}
+        slide_sections: list[str] = []
+        counts = {"tables": 0, "notes": 0}
+
+        for idx, s_path in enumerate(slide_paths, start=1):
+            try:
+                slide_root = ET.fromstring(zf.read(s_path))
+            except ET.ParseError as exc:
+                raise DocImportError(f"슬라이드 {idx} XML을 해석할 수 없습니다: {exc}") from exc
+
+            base = posixpath.basename(s_path)
+            s_dir = posixpath.dirname(s_path)
+            rels_path = posixpath.join(s_dir, "_rels", f"{base}.rels")
+            hlink_map, notes_path = _parse_ooxml_rels(zf, rels_path, s_dir)
+
+            titles: list[str] = []
+            subtitles: list[str] = []
+            blocks: list[str] = []
+            c_sld = _xml_child(slide_root, "cSld")
+            sp_tree = _xml_child(c_sld, "spTree") if c_sld is not None else None
+            if sp_tree is not None:
+                _walk_pptx_shapes(sp_tree, hlink_map, titles, subtitles, blocks, counts)
+
+            title_text = titles[0] if titles else ""
+            header = f"## 슬라이드 {idx} — {title_text}" if title_text else f"## 슬라이드 {idx}"
+            parts: list[str] = [header]
+            for extra_t in titles[1:]:
+                parts.append(f"### {extra_t}")
+            for sub in subtitles:
+                parts.append(f"### {sub}")
+            parts.extend(blocks)
+
+            # Speaker notes
+            if notes_path and notes_path.lower() in names_ci:
+                try:
+                    notes_root = ET.fromstring(zf.read(names_ci[notes_path.lower()]))
+                    notes_c = _xml_child(notes_root, "cSld")
+                    notes_tree = _xml_child(notes_c, "spTree") if notes_c is not None else None
+                    note_lines: list[str] = []
+                    if notes_tree is not None:
+                        for sp in notes_tree.iter():
+                            if _xml_local(sp.tag) != "sp":
+                                continue
+                            ph_type = _pptx_placeholder_type(sp)
+                            if ph_type in {"sldnum", "sldimg", "hdr", "ftr", "dt"}:
+                                continue
+                            tx = _xml_child(sp, "txBody")
+                            if tx is None:
+                                continue
+                            for p_el in _xml_children(tx, "p"):
+                                _, plain = _pptx_paragraph_to_md(p_el, {}, is_heading=True)
+                                if plain:
+                                    note_lines.extend(plain.splitlines())
+                    if note_lines:
+                        quoted = "\n".join(f"> {ln}" if ln else ">" for ln in note_lines)
+                        parts.append(f"> **발표자 노트**\n{quoted}")
+                        counts["notes"] += 1
+                except ET.ParseError:
+                    pass
+
+            slide_sections.append("\n\n".join(parts))
+
+    body = "\n\n---\n\n".join(slide_sections)
+    md_out = f"# {p.stem}\n\n{body}\n"
+    summary = f"슬라이드 {len(slide_paths)}장"
+    if counts["tables"]:
+        summary += f", 표 {counts['tables']}개"
+    if counts["notes"]:
+        summary += f", 발표자 노트 {counts['notes']}개"
+    return md_out, summary
+
+
+# ---------------------------------------------------------------------------
 # Unified Importer Entry Point
 # ---------------------------------------------------------------------------
 
 
 def import_document_to_markdown(path: str | Path) -> tuple[str, str, str]:
-    """Convert PDF/DOCX/HTML/CSV/TSV to (markdown_text, badge_label, summary_text)."""
+    """Convert PDF/DOCX/PPTX/HTML/CSV/TSV to (markdown_text, badge_label, summary_text)."""
     p = Path(path)
     if not p.exists() or not p.is_file():
         raise DocImportError(f"파일을 찾을 수 없습니다: {p}")
@@ -596,6 +970,13 @@ def import_document_to_markdown(path: str | Path) -> tuple[str, str, str]:
     if ext == ".docx":
         md_text, summary = docx_to_markdown(p)
         return md_text, "Word", summary
+    if ext == ".pptx":
+        md_text, summary = pptx_to_markdown(p)
+        return md_text, "PowerPoint", summary
+    if ext == ".ppt":
+        raise DocImportError(
+            ".ppt(구형 바이너리 PowerPoint) 형식은 직접 열 수 없습니다. PowerPoint에서 .pptx로 저장한 뒤 열어 주세요."
+        )
     if ext in (".html", ".htm"):
         md_text, summary = html_to_markdown(p)
         return md_text, "HTML", summary

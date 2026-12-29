@@ -1,4 +1,12 @@
-import { classifyFileKind, getMimeTypeForFilename, isDocxFilename, isSupportedFilename } from '../core/fileTypes';
+import { decodeUploadedTextBytes } from '../core/docImportCodec';
+import {
+  classifyFileKind,
+  getMimeTypeForFilename,
+  isBinaryDocumentFilename,
+  isCsvOrTsvFilename,
+  isHtmlFilename,
+  isSupportedFilename,
+} from '../core/fileTypes';
 import type { FileContent, FileEntry } from '../core/types';
 import {
   generateCodeChallenge,
@@ -220,13 +228,23 @@ export class OneDriveProvider implements StorageProvider {
     if (!contentRes.ok) throw new Error(`OneDrive 파일 열기 실패 (${contentRes.status})`);
     const mimeType = meta.file?.mimeType || getMimeTypeForFilename(meta.name);
     const kind = classifyFileKind(meta.name, mimeType);
-    if (kind === 'pdf' || isDocxFilename(meta.name, mimeType)) {
+    if (isBinaryDocumentFilename(meta.name, mimeType)) {
       return {
         id: meta.id,
         name: meta.name,
         mimeType,
         kind,
         bytes: new Uint8Array(await contentRes.arrayBuffer()),
+        modifiedAt: meta.lastModifiedDateTime,
+      };
+    }
+    if (isHtmlFilename(meta.name, mimeType) || isCsvOrTsvFilename(meta.name, mimeType)) {
+      return {
+        id: meta.id,
+        name: meta.name,
+        mimeType,
+        kind,
+        text: decodeUploadedTextBytes(new Uint8Array(await contentRes.arrayBuffer())),
         modifiedAt: meta.lastModifiedDateTime,
       };
     }

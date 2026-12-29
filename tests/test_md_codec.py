@@ -1323,6 +1323,7 @@ def test_msix_manifest_compliance_and_license_files():
     assert version_to_msix_quad("v1.01") == "1.0.1.0"
     assert version_to_msix_quad("1.1") == "1.1.0.0"
     assert version_to_msix_quad("1.10") == "1.1.0.0"
+    assert version_to_msix_quad("1.20") == "1.2.0.0"
     assert version_to_msix_quad("1.2.3") == "1.2.3.0"
     for bad in ("", "abc", "1.2.70000", "70000.0"):
         with pytest.raises(ValueError):
@@ -1382,7 +1383,11 @@ def test_msix_manifest_compliance_and_license_files():
         for ft in mroot.findall(".//uap:FileType", ns)
         if ft.text
     }
-    assert {".md", ".markdown", ".mdown", ".mdx", ".pdf", ".txt", ".sql", ".py", ".json"} <= ftas
+    assert {
+        ".md", ".markdown", ".mdown", ".mdx",
+        ".pdf", ".txt", ".sql", ".py", ".json",
+        ".docx", ".pptx", ".html", ".htm", ".csv", ".tsv",
+    } <= ftas
     assert ".bat" not in ftas
     assert ".cmd" not in ftas
 
@@ -1620,6 +1625,131 @@ def test_pdf_fonts_parse_span_extract_match_and_ap_rotations(tmp_path):
         back = annot_visual_rect(p2, reloaded_ft)
         assert abs(back.x0 - r_vis.x0) < 1.0 and abs(back.y0 - r_vis.y0) < 1.0
         d2.close()
+
+
+def test_pptx_to_markdown_slides_lists_tables_notes_and_errors(tmp_path):
+    import zipfile
+    from md_editor.doc_importer import (
+        ALL_OPEN_EXTENSIONS,
+        DocImportError,
+        import_document_to_markdown,
+        pptx_to_markdown,
+    )
+    from md_editor.icons import file_ext_icon_spec
+
+    assert ".pptx" in ALL_OPEN_EXTENSIONS
+    assert file_ext_icon_spec("deck.pptx", False)[0] == "file_pptx"
+
+    pptx_path = tmp_path / "기획안.pptx"
+    with zipfile.ZipFile(pptx_path, "w") as zf:
+        zf.writestr(
+            "ppt/presentation.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<p:sldIdLst>'
+            '<p:sldId id="256" r:id="rId2"/>'
+            '<p:sldId id="257" r:id="rId1"/>'
+            '</p:sldIdLst></p:presentation>',
+        )
+        zf.writestr(
+            "ppt/_rels/presentation.xml.rels",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Target="slides/slide1.xml"/>'
+            '<Relationship Id="rId2" Target="slides/slide2.xml"/>'
+            '</Relationships>',
+        )
+        zf.writestr(
+            "ppt/slides/slide2.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            '<p:cSld><p:spTree>'
+            '<p:sp><p:nvSpPr><p:nvPr><p:ph type="ctrTitle"/></p:nvPr></p:nvSpPr>'
+            '<p:txBody><a:p><a:r><a:t>표지 제목</a:t></a:r></a:p></p:txBody></p:sp>'
+            '<p:sp><p:nvSpPr><p:nvPr><p:ph type="subTitle"/></p:nvPr></p:nvSpPr>'
+            '<p:txBody><a:p><a:r><a:t>부제목입니다</a:t></a:r></a:p></p:txBody></p:sp>'
+            '<p:sp><p:nvSpPr><p:nvPr><p:ph type="sldNum"/></p:nvPr></p:nvSpPr>'
+            '<p:txBody><a:p><a:r><a:t>77</a:t></a:r></a:p></p:txBody></p:sp>'
+            '</p:spTree></p:cSld></p:sld>',
+        )
+        zf.writestr(
+            "ppt/slides/slide1.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<p:cSld><p:spTree>'
+            '<p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
+            '<p:txBody><a:p><a:r><a:t>본문 슬라이드</a:t></a:r></a:p></p:txBody></p:sp>'
+            '<p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>'
+            '<p:txBody>'
+            '<a:p><a:pPr lvl="0"><a:buChar char="•"/></a:pPr>'
+            '<a:r><a:rPr b="1"/><a:t>강조</a:t></a:r>'
+            '<a:r><a:t> </a:t></a:r>'
+            '<a:r><a:rPr><a:hlinkClick r:id="rL1"/></a:rPr><a:t>링크</a:t></a:r></a:p>'
+            '<a:p><a:pPr lvl="1"><a:buChar char="•"/></a:pPr>'
+            '<a:r><a:rPr i="1"/><a:t>하위 항목</a:t></a:r></a:p>'
+            '<a:p><a:pPr lvl="0"><a:buAutoNum type="arabicPeriod"/></a:pPr>'
+            '<a:r><a:t>순서 항목</a:t></a:r></a:p>'
+            '</p:txBody></p:sp>'
+            '<p:graphicFrame><a:graphic><a:graphicData><a:tbl>'
+            '<a:tr><a:tc><a:txBody><a:p><a:r><a:t>키</a:t></a:r></a:p></a:txBody></a:tc>'
+            '<a:tc><a:txBody><a:p><a:r><a:t>값</a:t></a:r></a:p></a:txBody></a:tc></a:tr>'
+            '<a:tr><a:tc><a:txBody><a:p><a:r><a:t>PPT</a:t></a:r></a:p></a:txBody></a:tc>'
+            '<a:tc><a:txBody><a:p><a:r><a:t>A|B</a:t></a:r></a:p></a:txBody></a:tc></a:tr>'
+            '</a:tbl></a:graphicData></a:graphic></p:graphicFrame>'
+            '</p:spTree></p:cSld></p:sld>',
+        )
+        zf.writestr(
+            "ppt/slides/_rels/slide1.xml.rels",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rL1" Target="https://example.com" TargetMode="External"/>'
+            '<Relationship Id="rN1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/>'
+            '</Relationships>',
+        )
+        zf.writestr(
+            "ppt/notesSlides/notesSlide1.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            '<p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>'
+            '<p:txBody><a:p><a:r><a:t>발표 시 강조할 포인트</a:t></a:r></a:p></p:txBody>'
+            '</p:sp></p:spTree></p:cSld></p:notes>',
+        )
+
+    md, badge, summary = import_document_to_markdown(pptx_path)
+    assert badge == "PowerPoint"
+    assert "# 기획안" in md
+    assert md.index("표지 제목") < md.index("본문 슬라이드")
+    assert "## 슬라이드 1 — 표지 제목" in md
+    assert "### 부제목입니다" in md
+    assert "\n77\n" not in md
+    assert "- **강조** [링크](https://example.com)" in md
+    assert "  - *하위 항목*" in md
+    assert "1. 순서 항목" in md
+    assert "| 키 | 값 |" in md
+    assert "| PPT | A\\|B |" in md
+    assert "> **발표자 노트**" in md
+    assert "> 발표 시 강조할 포인트" in md
+    assert "슬라이드 2장" in summary
+    assert "표 1개" in summary
+    assert "발표자 노트 1개" in summary
+
+    # Legacy .ppt gives clear Korean guidance
+    legacy = tmp_path / "old.ppt"
+    legacy.write_bytes(b"legacy")
+    with pytest.raises(DocImportError, match=".pptx"):
+        import_document_to_markdown(legacy)
+
+    # Corrupt .pptx raises DocImportError
+    bad_pptx = tmp_path / "bad.pptx"
+    bad_pptx.write_bytes(b"not a zip")
+    with pytest.raises(DocImportError):
+        pptx_to_markdown(bad_pptx)
+
 
 
 

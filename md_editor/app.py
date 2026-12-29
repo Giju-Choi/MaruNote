@@ -329,7 +329,7 @@ class MainWindow(QMainWindow):
         self.toc_toggle_btn.setChecked(bool(self.settings.get("show_toc", True)))
 
         self.new_btn = _hdr_btn("file_plus", "새 문서 탭 열기 (Ctrl+T / Ctrl+N)", self.new_document)
-        self.open_btn = _hdr_btn("folder_open", "파일 열기 — MD·TXT·SQL·Python·PDF·Word·HTML·CSV (Ctrl+O)", self.open_file_dialog)
+        self.open_btn = _hdr_btn("folder_open", "파일 열기 — MD·TXT·SQL·Python·BAT·JSON·PDF·Word·PPT·HTML·CSV (Ctrl+O)", self.open_file_dialog)
         self.save_btn = _hdr_btn("save", "저장 (Ctrl+S) / 다른 이름으로 저장 (Ctrl+Shift+S)", lambda: self.save_file())
 
         self.file_title_label = QLabel("새 문서")
@@ -2071,14 +2071,14 @@ class MainWindow(QMainWindow):
         start_dir = str(cur.parent) if cur else str(Path.home())
         paths, _ = QFileDialog.getOpenFileNames(
             self,
-            "문서 열기 (MD · TXT · SQL · Python · BAT · JSON · PDF · Word · HTML · CSV)",
+            "문서 열기 (MD · TXT · SQL · Python · BAT · JSON · PDF · Word · PPT · HTML · CSV)",
             start_dir,
-            "지원 문서 (*.md *.markdown *.mdown *.mkd *.mdx *.txt *.sql *.py *.bat *.cmd *.json *.pdf *.docx *.html *.htm *.csv *.tsv);;"
+            "지원 문서 (*.md *.markdown *.mdown *.mkd *.mdx *.txt *.sql *.py *.bat *.cmd *.json *.pdf *.docx *.pptx *.html *.htm *.csv *.tsv);;"
             "Markdown 파일 (*.md *.markdown *.mdown *.mkd *.mdx);;"
             "코드 파일 — SQL / Python / BAT / JSON (*.sql *.py *.bat *.cmd *.json);;"
             "PDF 문서 (*.pdf);;"
             "텍스트 파일 (*.txt);;"
-            "Word / HTML / 표 (*.docx *.html *.htm *.csv *.tsv);;"
+            "Office / 웹 / 표 (*.docx *.pptx *.html *.htm *.csv *.tsv);;"
             "모든 파일 (*.*)",
         )
         for path_str in paths:
@@ -2957,7 +2957,7 @@ class MainWindow(QMainWindow):
         if target_tab.is_pdf_tab:
             return target_tab.save_pdf_as(default_dir=sidebar_dir)
         default_title = target_tab.display_title()
-        for tag_suffix in (" (PDF)", " (Word)", " (HTML)", " (CSV)", " (TSV)"):
+        for tag_suffix in (" (PDF)", " (Word)", " (PowerPoint)", " (HTML)", " (CSV)", " (TSV)"):
             default_title = default_title.replace(tag_suffix, "")
         if target_tab.file_path is not None:
             default_name = target_tab.file_path.name
