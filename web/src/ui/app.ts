@@ -5,12 +5,14 @@ import {
   importPptxBytesToMarkdown,
 } from '../core/docImportCodec';
 import { importDocxBytesToMarkdown } from '../core/docxCodec';
+import { renderDocxBytesToHtml } from '../core/docxViewer';
 import { exportDocxFile, exportDocument } from '../core/exporter';
 import {
   getFileBadge,
   isCsvOrTsvFilename,
   isDocxFilename,
   isHtmlFilename,
+  isLegacyOfficeFilename,
   isPptxFilename,
 } from '../core/fileTypes';
 import { APP_LOGO_SVG, iconSvg } from '../core/icons';
@@ -35,6 +37,7 @@ import type {
   EditorMode,
   FileContent,
   FileEntry,
+  HeadingItem,
   PersistedSession,
   SidebarTab,
   StorageProviderId,
@@ -180,6 +183,8 @@ export class MaruNoteWebApp {
   private previewContentEl!: HTMLElement;
   private pdfStageEl!: HTMLElement;
   private pdfEditorStage!: PdfEditorStage;
+  private docxStageEl!: HTMLElement;
+  private renderedDocxTabId: string | null = null;
   private compareStageEl!: HTMLElement;
   private compareView!: CompareView;
   private tabsScrollEl!: HTMLElement;
@@ -374,6 +379,8 @@ export class MaruNoteWebApp {
 
             <section class="pdf-stage is-hidden" id="pdf-stage" aria-label="PDF 편집기"></section>
 
+            <section class="docx-stage is-hidden" id="docx-stage" aria-label="Word 문서 뷰어"></section>
+
             <section class="compare-stage is-hidden" id="compare-stage" aria-label="문서 비교"></section>
           </main>
         </div>
@@ -452,6 +459,7 @@ export class MaruNoteWebApp {
     this.previewScrollEl = this.q('#preview-scroll');
     this.previewContentEl = this.q('#preview-content');
     this.appModalEl = this.q('#app-modal');
+    this.docxStageEl = this.q('#docx-stage');
     this.pdfStageEl = this.q('#pdf-stage');
     this.pdfEditorStage = new PdfEditorStage(this.pdfStageEl, {
       modalEl: this.appModalEl,
@@ -652,7 +660,7 @@ export class MaruNoteWebApp {
     // Editor events
     this.editorEl.addEventListener('input', () => {
       const tab = this.getActiveTab();
-      if (!tab || tab.kind === 'pdf') return;
+      if (!tab || tab.kind === 'pdf' || tab.kind === 'docx') return;
       tab.content = this.editorEl.value;
       tab.dirty = tab.content !== tab.savedContent;
       if (tab.isPreview && tab.dirty) tab.isPreview = false;
@@ -953,7 +961,15 @@ export class MaruNoteWebApp {
     parentId: string,
     file: FileContent,
     displayPath?: string,
-    options?: { preview?: boolean; isEphemeral?: boolean; dirty?: boolean },
+    options?: {
+      preview?: boolean;
+      isEphemeral?: boolean;
+      dirty?: boolean;
+      defaultMode?: EditorMode;
+      docxBytes?: Uint8Array;
+      docxHtml?: string;
+      docxHeadings?: HeadingItem[];
+    },
   ): void {
     const wantsPreview = Boolean(options?.preview);
     const wantsEphemeral = Boolean(options?.isEphemeral);
@@ -973,7 +989,7 @@ export class MaruNoteWebApp {
     }
 
     const text = file.text ?? '';
-    const defaultMode: EditorMode = file.kind === 'markdown' ? 'wysiwyg' : 'raw';
+    const defaultMode: EditorMode = options?.defaultMode ?? (file.kind === 'markdown' ? 'wysiwyg' : 'raw');
 
     if (wantsPreview) {
       const prevTab = this.tabs.find((t) => t.isPreview && !t.dirty);
@@ -990,9 +1006,13 @@ export class MaruNoteWebApp {
         prevTab.kind = file.kind;
         prevTab.content = text;
         prevTab.savedContent = wantsDirty ? '' : text;
-        prevTab.pdfBytes = file.bytes;
+        prevTab.pdfBytes = file.kind === 'pdf' ? file.bytes : undefined;
+        prevTab.docxBytes = file.kind === 'docx' ? options?.docxBytes : undefined;
+        prevTab.docxHtml = file.kind === 'docx' ? options?.docxHtml : undefined;
+        prevTab.docxHeadings = file.kind === 'docx' ? options?.docxHeadings : undefined;
         prevTab.dirty = wantsDirty;
         prevTab.mode = defaultMode;
+        this.renderedDocxTabId = null;
         prevTab.tags = file.kind === 'markdown' ? extractAllTags(text) : [];
         prevTab.scrollRatio = 0;
         prevTab.pdfPage = 1;
@@ -1016,7 +1036,10 @@ export class MaruNoteWebApp {
       kind: file.kind,
       content: text,
       savedContent: wantsDirty ? '' : text,
-      pdfBytes: file.bytes,
+      pdfBytes: file.kind === 'pdf' ? file.bytes : undefined,
+      docxBytes: file.kind === 'docx' ? options?.docxBytes : undefined,
+      docxHtml: file.kind === 'docx' ? options?.docxHtml : undefined,
+      docxHeadings: file.kind === 'docx' ? options?.docxHeadings : undefined,
       dirty: wantsDirty,
       mode: defaultMode,
       tags: file.kind === 'markdown' ? extractAllTags(text) : [],
@@ -1095,22 +1118,52 @@ export class MaruNoteWebApp {
     let md = '';
     let summary = '';
 
+    if (isLegacyOfficeFilename(file.name)) {
+      const ext = file.name.toLowerCase().endsWith('.doc') ? '.doc' : '.ppt';
+      const alt = ext === '.doc' ? '.docx' : '.pptx';
+      this.toast(
+        `${ext} 구형 바이너리 형식은 웹 브라우저에서 직접 열 수 없습니다. 데스크톱 Maru Note(PDF 뷰어)로 열거나 ${alt}로 저장 후 열어 주세요.`,
+        true,
+      );
+      return true;
+    }
+
     if (isDocxFilename(file.name, file.mimeType) && file.bytes) {
-      badge = 'Word';
-      const existingPath = `${sourcePath} (${badge} 변환)`;
-      const existingTab = this.tabs.find((t) => t.isEphemeral && t.displayPath === existingPath);
-      if (existingTab) {
-        if (!wantsPreview && existingTab.isPreview) {
-          existingTab.isPreview = false;
+      const existingDocx = this.tabs.find(
+        (t) => t.kind === 'docx' && (file.id ? t.provider === provider && t.fileId === file.id : t.displayPath === sourcePath),
+      );
+      if (existingDocx) {
+        if (!wantsPreview && existingDocx.isPreview) {
+          existingDocx.isPreview = false;
           this.schedulePersist();
         }
-        this.activeTabId = existingTab.tabId;
+        this.activeTabId = existingDocx.tabId;
         this.renderAll();
         return true;
       }
-      this.toast('Word (.docx) 문서를 마크다운으로 변환하는 중...');
-      md = await importDocxBytesToMarkdown(file.bytes, file.name);
-      summary = '변환 완료';
+      this.toast('Word (.docx) 원본 서식 뷰어를 준비하는 중...');
+      const view = await renderDocxBytesToHtml(file.bytes, file.name);
+      this.renderedDocxTabId = null;
+      this.openFileContentAsTab(
+        provider,
+        parentId,
+        { id: file.id, name: file.name, mimeType: file.mimeType, kind: 'docx' },
+        sourcePath,
+        {
+          preview: wantsPreview,
+          dirty: false,
+          docxBytes: file.bytes,
+          docxHtml: view.html,
+          docxHeadings: view.headings,
+        },
+      );
+      const imgNote = view.imageCount > 0 ? ` · 이미지 ${view.imageCount}개` : '';
+      this.toast(
+        wantsPreview
+          ? `미리보기 (Word 읽기 전용): ${file.name}${imgNote} — 더블클릭 또는 '탭에 고정' 시 유지`
+          : `Word 원본 서식 뷰어로 열었습니다: ${file.name}${imgNote}`,
+      );
+      return true;
     } else if (isPptxFilename(file.name, file.mimeType) && file.bytes) {
       badge = 'PowerPoint';
       const existingPath = `${sourcePath} (${badge} 변환)`;
@@ -1177,7 +1230,12 @@ export class MaruNoteWebApp {
         saveParent,
         { id: '', name: mdName, mimeType: 'text/markdown; charset=utf-8', kind: 'markdown', text: md },
         `${sourcePath} (${badge} 변환)`,
-        { preview: wantsPreview, isEphemeral: true, dirty: !wantsPreview },
+        {
+          preview: wantsPreview,
+          isEphemeral: true,
+          dirty: !wantsPreview,
+          defaultMode: badge === 'PowerPoint' ? 'read' : undefined,
+        },
       );
       this.toast(
         wantsPreview
@@ -1221,6 +1279,10 @@ export class MaruNoteWebApp {
   private async saveTabById(tabId: string): Promise<void> {
     const tab = this.tabs.find((t) => t.tabId === tabId);
     if (!tab || tab.kind === 'compare') return;
+    if (tab.kind === 'docx') {
+      this.toast('Word 원본 서식 뷰어는 읽기 전용입니다. 상단 [인쇄 / PDF 저장] 또는 [MD로 변환]을 이용해 주세요.');
+      return;
+    }
     if (tab.kind === 'pdf') {
       if (this.activeTabId === tab.tabId) {
         await this.pdfEditorStage.saveCurrent();
@@ -1512,7 +1574,7 @@ export class MaruNoteWebApp {
     this.persistTimer = window.setTimeout(() => {
       const payload: PersistedSession = {
         tabs: this.tabs
-          .filter((t) => t.kind !== 'pdf' && t.kind !== 'compare')
+          .filter((t) => t.kind !== 'pdf' && t.kind !== 'docx' && t.kind !== 'compare')
           .map((t) => ({
             tabId: t.tabId,
             provider: t.provider,
@@ -1565,6 +1627,10 @@ export class MaruNoteWebApp {
       this.modeSwitchEl.innerHTML = `<span style="padding:0 10px;font-size:12px;color:var(--accent);font-weight:700;">PDF 편집기</span>`;
       return;
     }
+    if (tab.kind === 'docx') {
+      this.modeSwitchEl.innerHTML = `<span style="padding:0 10px;font-size:12px;color:#2563EB;font-weight:700;">Word 뷰어 (읽기 전용)</span>`;
+      return;
+    }
     const modes: Array<{ id: EditorMode; label: string }> =
       tab.kind === 'markdown'
         ? [
@@ -1603,6 +1669,7 @@ export class MaruNoteWebApp {
     if (!tab) {
       this.editorStageEl.classList.remove('is-hidden', 'is-split');
       this.pdfStageEl.classList.add('is-hidden');
+      this.docxStageEl.classList.add('is-hidden');
       this.compareStageEl.classList.add('is-hidden');
       this.paneWysiwygEl.classList.add('is-hidden');
       this.paneEditorEl.classList.add('is-hidden');
@@ -1627,6 +1694,7 @@ export class MaruNoteWebApp {
     if (tab.kind === 'compare' && tab.compareData) {
       this.editorStageEl.classList.add('is-hidden');
       this.pdfStageEl.classList.add('is-hidden');
+      this.docxStageEl.classList.add('is-hidden');
       this.docTagBarEl.classList.add('is-hidden');
       this.compareStageEl.classList.remove('is-hidden');
       this.compareView.render(tab.compareData);
@@ -1636,13 +1704,24 @@ export class MaruNoteWebApp {
     if (tab.kind === 'pdf') {
       this.editorStageEl.classList.add('is-hidden');
       this.compareStageEl.classList.add('is-hidden');
+      this.docxStageEl.classList.add('is-hidden');
       this.pdfStageEl.classList.remove('is-hidden');
       void this.pdfEditorStage.render(tab);
       return;
     }
 
+    if (tab.kind === 'docx') {
+      this.editorStageEl.classList.add('is-hidden');
+      this.compareStageEl.classList.add('is-hidden');
+      this.pdfStageEl.classList.add('is-hidden');
+      this.docxStageEl.classList.remove('is-hidden');
+      this.renderDocxViewer(tab);
+      return;
+    }
+
     this.compareStageEl.classList.add('is-hidden');
     this.pdfStageEl.classList.add('is-hidden');
+    this.docxStageEl.classList.add('is-hidden');
     this.editorStageEl.classList.remove('is-hidden');
     this.editorStageEl.classList.toggle('is-split', tab.mode === 'split');
 
@@ -1701,7 +1780,7 @@ export class MaruNoteWebApp {
 
   private renderPreview(): void {
     const tab = this.getActiveTab();
-    if (!tab || tab.kind === 'pdf' || tab.kind === 'compare') return;
+    if (!tab || tab.kind === 'pdf' || tab.kind === 'docx' || tab.kind === 'compare') return;
     if (tab.kind === 'markdown') {
       this.previewContentEl.innerHTML = renderMarkdownHtml(tab.content);
     } else {
@@ -1729,6 +1808,57 @@ export class MaruNoteWebApp {
       this.toast(`"${mdName}"(으)로 변환하여 열었습니다.`);
     } catch (err) {
       this.toast(err instanceof Error ? err.message : 'PDF 변환에 실패했습니다.', true);
+    }
+  }
+
+  private renderDocxViewer(tab: DocumentTabState): void {
+    if (this.renderedDocxTabId === tab.tabId && this.docxStageEl.querySelector('.docx-sheet')) {
+      return;
+    }
+    this.renderedDocxTabId = tab.tabId;
+    this.docxStageEl.innerHTML = `
+      <div class="docx-toolbar">
+        <div class="docx-toolbar-badge">Word 원본 서식 뷰어 (읽기 전용)</div>
+        <div class="docx-toolbar-actions">
+          <button type="button" class="small-btn" id="btn-docx-print">${iconSvg('printer', 14)} 인쇄 / PDF 저장</button>
+          <button type="button" class="small-btn accent" id="btn-docx-to-md">MD로 변환</button>
+        </div>
+      </div>
+      <div class="docx-scroll" id="docx-scroll">${tab.docxHtml ?? '<article class="docx-sheet"><p class="docx-p">내용이 없습니다.</p></article>'}</div>
+    `;
+    this.docxStageEl.querySelector('#btn-docx-print')?.addEventListener('click', () => {
+      window.print();
+    });
+    this.docxStageEl.querySelector('#btn-docx-to-md')?.addEventListener('click', () => {
+      void this.convertActiveDocxToMarkdown();
+    });
+  }
+
+  private async convertActiveDocxToMarkdown(): Promise<void> {
+    const tab = this.getActiveTab();
+    if (!tab || tab.kind !== 'docx' || !tab.docxBytes) return;
+    try {
+      this.toast('Word (.docx) 문서를 마크다운으로 변환하는 중...');
+      const md = await importDocxBytesToMarkdown(tab.docxBytes, tab.name);
+      const mdName = tab.name.replace(/\.docx$/i, '') + '.md';
+      const { provider: targetProvider, parentId: targetParent } = this.getCurrentExplorerFolder();
+      const saveProvider: StorageProviderId =
+        targetProvider === 'vault'
+        || !this.providers[targetProvider].isConnected()
+        || (targetProvider === 'local' && !this.local.hasDirectoryHandle(targetParent))
+          ? 'vault'
+          : targetProvider;
+      const saveParent = saveProvider === targetProvider ? targetParent : 'root';
+      this.openFileContentAsTab(
+        saveProvider,
+        saveParent,
+        { id: '', name: mdName, mimeType: 'text/markdown; charset=utf-8', kind: 'markdown', text: md },
+        `${tab.displayPath} (Word 변환)`,
+        { isEphemeral: true, dirty: true },
+      );
+      this.toast(`"${mdName}"(으)로 변환하여 열었습니다. Ctrl+S로 저장 가능`);
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : 'Word 문서 변환에 실패했습니다.', true);
     }
   }
 
@@ -1893,6 +2023,31 @@ export class MaruNoteWebApp {
 
   private renderTocSidebar(): void {
     const tab = this.getActiveTab();
+    if (tab?.kind === 'docx') {
+      const headings = tab.docxHeadings ?? [];
+      if (headings.length === 0) {
+        this.sidebarBodyEl.innerHTML = `<div class="empty-state">이 Word 문서에는<br/>제목 스타일이 없습니다.</div>`;
+        return;
+      }
+      this.sidebarBodyEl.innerHTML = `<div class="toc-list">${headings
+        .map(
+          (h) =>
+            `<button type="button" class="toc-item lvl-${Math.min(4, h.level)}" data-docx-toc-id="${escapeHtml(h.id)}">${escapeHtml(h.text)}</button>`,
+        )
+        .join('')}</div>`;
+      this.sidebarBodyEl.querySelectorAll<HTMLButtonElement>('[data-docx-toc-id]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.docxTocId ?? '';
+          const target = this.docxStageEl.querySelector<HTMLElement>(`#${CSS.escape(id)}`);
+          target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          if (window.innerWidth < 960) {
+            this.settings.sidebarOpen = false;
+            this.applySidebarVisibility();
+          }
+        });
+      });
+      return;
+    }
     if (!tab || tab.kind !== 'markdown') {
       this.sidebarBodyEl.innerHTML = `<div class="empty-state">마크다운 문서를 열면<br/>목차가 여기에 표시됩니다.</div>`;
       return;
@@ -2508,9 +2663,15 @@ export class MaruNoteWebApp {
 
   private updateStatsStatus(): void {
     const tab = this.getActiveTab();
-    if (!tab || tab.kind === 'pdf' || tab.kind === 'compare') {
+    if (!tab || tab.kind === 'pdf' || tab.kind === 'docx' || tab.kind === 'compare') {
       this.statusStatsEl.textContent =
-        tab?.kind === 'pdf' ? 'PDF 문서' : tab?.kind === 'compare' ? '문서 비교' : '0자 · 0단어';
+        tab?.kind === 'pdf'
+          ? 'PDF 문서'
+          : tab?.kind === 'docx'
+            ? 'Word 문서 (읽기 전용)'
+            : tab?.kind === 'compare'
+              ? '문서 비교'
+              : '0자 · 0단어';
       return;
     }
     const stats = computeStats(tab.content);
@@ -2684,7 +2845,7 @@ export class MaruNoteWebApp {
 
   private openDraftCompareForActiveTab(): void {
     const src = this.getActiveTab();
-    if (!src || src.kind === 'pdf' || src.kind === 'compare') return;
+    if (!src || src.kind === 'pdf' || src.kind === 'docx' || src.kind === 'compare') return;
     const existing = this.tabs.find(
       (t) => t.kind === 'compare' && t.compareData?.mode === 'original-vs-draft' && t.compareData.sourceTabId === src.tabId,
     );
@@ -2776,7 +2937,7 @@ export class MaruNoteWebApp {
     }
     const options: PickOption[] = [];
     for (const t of this.tabs) {
-      if (t.kind === 'pdf' || t.kind === 'compare') continue;
+      if (t.kind === 'pdf' || t.kind === 'docx' || t.kind === 'compare') continue;
       options.push({
         key: `tab:${t.tabId}`,
         label: `[열린 탭] ${t.name}${t.dirty ? ' *' : ''}`,

@@ -13,6 +13,11 @@ from typing import Optional
 
 from bs4 import BeautifulSoup, NavigableString, Tag
 
+from md_editor.office_viewer import (
+    OFFICE_PPT_EXTENSIONS,
+    OFFICE_VIEWER_EXTENSIONS,
+    OFFICE_WORD_EXTENSIONS,
+)
 from md_editor.pdf_importer import PdfImportError, pdf_to_markdown
 
 
@@ -24,7 +29,7 @@ MARKDOWN_EXTENSIONS = {".md", ".markdown", ".mdown", ".mkd", ".mdx"}
 CODE_TEXT_EXTENSIONS = {".sql", ".py", ".bat", ".cmd", ".json"}
 CODE_EXT_TO_LANG = {".sql": "sql", ".py": "python", ".bat": "batch", ".cmd": "batch", ".json": "json"}
 NATIVE_TEXT_EXTENSIONS = MARKDOWN_EXTENSIONS | {".txt"} | CODE_TEXT_EXTENSIONS
-CONVERTIBLE_EXTENSIONS = {".pdf", ".docx", ".pptx", ".html", ".htm", ".csv", ".tsv"}
+CONVERTIBLE_EXTENSIONS = {".pdf", ".docx", ".doc", ".pptx", ".ppt", ".html", ".htm", ".csv", ".tsv"}
 ALL_OPEN_EXTENSIONS = NATIVE_TEXT_EXTENSIONS | CONVERTIBLE_EXTENSIONS
 
 
@@ -970,12 +975,18 @@ def import_document_to_markdown(path: str | Path) -> tuple[str, str, str]:
     if ext == ".docx":
         md_text, summary = docx_to_markdown(p)
         return md_text, "Word", summary
+    if ext == ".doc":
+        raise DocImportError(
+            ".doc(구형 바이너리 Word) 형식은 마크다운으로 직접 변환할 수 없습니다. "
+            "MS Word 또는 LibreOffice가 설치된 PC에서 PDF 뷰어로 열거나, Word에서 .docx로 저장한 뒤 열어 주세요."
+        )
     if ext == ".pptx":
         md_text, summary = pptx_to_markdown(p)
         return md_text, "PowerPoint", summary
     if ext == ".ppt":
         raise DocImportError(
-            ".ppt(구형 바이너리 PowerPoint) 형식은 직접 열 수 없습니다. PowerPoint에서 .pptx로 저장한 뒤 열어 주세요."
+            ".ppt(구형 바이너리 PowerPoint) 형식은 마크다운으로 직접 변환할 수 없습니다. "
+            "MS PowerPoint 또는 LibreOffice가 설치된 PC에서 PDF 뷰어로 열거나, PowerPoint에서 .pptx로 저장한 뒤 열어 주세요."
         )
     if ext in (".html", ".htm"):
         md_text, summary = html_to_markdown(p)

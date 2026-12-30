@@ -8,7 +8,7 @@
   <Identity
     Name="ARASoft.MaruNote"
     Publisher="CN=65E88AEC-2071-44C3-929F-E23ADA528B32"
-    Version="1.2.0.0"
+    Version="1.3.0.0"
     ProcessorArchitecture="x64" />
 
   <Properties>
@@ -84,7 +84,9 @@
             <uap:DisplayName>Office, Web, and Table Document</uap:DisplayName>
             <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>
             <uap:SupportedFileTypes>
+              <uap:FileType>.doc</uap:FileType>
               <uap:FileType>.docx</uap:FileType>
+              <uap:FileType>.ppt</uap:FileType>
               <uap:FileType>.pptx</uap:FileType>
               <uap:FileType>.html</uap:FileType>
               <uap:FileType>.htm</uap:FileType>

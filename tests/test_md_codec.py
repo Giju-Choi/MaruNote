@@ -1324,6 +1324,7 @@ def test_msix_manifest_compliance_and_license_files():
     assert version_to_msix_quad("1.1") == "1.1.0.0"
     assert version_to_msix_quad("1.10") == "1.1.0.0"
     assert version_to_msix_quad("1.20") == "1.2.0.0"
+    assert version_to_msix_quad("1.30") == "1.3.0.0"
     assert version_to_msix_quad("1.2.3") == "1.2.3.0"
     for bad in ("", "abc", "1.2.70000", "70000.0"):
         with pytest.raises(ValueError):
@@ -1386,7 +1387,7 @@ def test_msix_manifest_compliance_and_license_files():
     assert {
         ".md", ".markdown", ".mdown", ".mdx",
         ".pdf", ".txt", ".sql", ".py", ".json",
-        ".docx", ".pptx", ".html", ".htm", ".csv", ".tsv",
+        ".doc", ".docx", ".ppt", ".pptx", ".html", ".htm", ".csv", ".tsv",
     } <= ftas
     assert ".bat" not in ftas
     assert ".cmd" not in ftas
@@ -1751,7 +1752,93 @@ def test_pptx_to_markdown_slides_lists_tables_notes_and_errors(tmp_path):
         pptx_to_markdown(bad_pptx)
 
 
+def test_office_viewer_powershell_scripts_cache_and_errors(tmp_path, monkeypatch):
+    import base64
+    import os
+    from md_editor.doc_importer import ALL_OPEN_EXTENSIONS, DocImportError, import_document_to_markdown
+    from md_editor.icons import file_ext_icon_spec
+    from md_editor.office_viewer import (
+        OFFICE_VIEWER_EXTENSIONS,
+        build_powershell_ppt_script,
+        build_powershell_word_script,
+        detect_office_pdf_backend,
+        encode_powershell_command,
+        lookup_cached_office_pdf,
+        office_cache_key,
+        prune_office_pdf_cache,
+    )
 
+    assert OFFICE_VIEWER_EXTENSIONS == {".docx", ".doc", ".pptx", ".ppt"}
+    assert OFFICE_VIEWER_EXTENSIONS <= ALL_OPEN_EXTENSIONS
+    assert file_ext_icon_spec("report.doc", False)[0] == "file_word"
+    assert file_ext_icon_spec("report.docx", False)[0] == "file_word"
+    assert file_ext_icon_spec("deck.ppt", False)[0] == "file_pptx"
+    assert file_ext_icon_spec("deck.pptx", False)[0] == "file_pptx"
 
+    # PowerShell scripts (Korean paths + single-quote escaping + safe COM flags)
+    src_path = tmp_path / "팀'보고서.docx"
+    dst_path = tmp_path / "출력.pdf"
+    word_ps = build_powershell_word_script(src_path, dst_path)
+    assert "Word.Application" in word_ps
+    assert "팀''보고서.docx" in word_ps
+    assert "ExportAsFixedFormat($dst, 17)" in word_ps
+    assert "$word.Visible = $false" in word_ps
+    encoded = encode_powershell_command(word_ps)
+    assert base64.b64decode(encoded).decode("utf-16-le") == word_ps
 
+    ppt_ps = build_powershell_ppt_script(tmp_path / "발표'자료.pptx", dst_path)
+    assert "PowerPoint.Application" in ppt_ps
+    assert "발표''자료.pptx" in ppt_ps
+    assert "Visible = $false" not in ppt_ps
+    assert "Presentations.Open($src, -1, 0, 0)" in ppt_ps
+    assert "SaveAs($dst, 32)" in ppt_ps
+    assert "$ppt.Presentations.Count -eq 0" in ppt_ps
 
+    # Cache hit, miss, invalidation on mtime change, and pruning
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    doc_file = tmp_path / "sample.docx"
+    doc_file.write_bytes(b"v1-docx-content")
+    assert lookup_cached_office_pdf(doc_file, cache_dir=cache_dir) is None
+
+    key1 = office_cache_key(doc_file)
+    cached_pdf = cache_dir / f"{key1}__ms.pdf"
+    cached_pdf.write_bytes(b"%PDF-1.4\n" + b"0" * 200)
+    hit = lookup_cached_office_pdf(doc_file, cache_dir=cache_dir)
+    assert hit is not None
+    assert hit.from_cache is True
+    assert hit.engine == "ms_office"
+    assert hit.engine_label == "MS Office"
+    assert hit.pdf_path == cached_pdf
+
+    # Changing content/mtime invalidates cache key
+    doc_file.write_bytes(b"v2-docx-updated-content")
+    assert office_cache_key(doc_file) != key1
+    assert lookup_cached_office_pdf(doc_file, cache_dir=cache_dir) is None
+
+    # Pruning removes oldest files above max_files
+    os.utime(cached_pdf, (500, 500))
+    for i in range(5):
+        f = cache_dir / f"old_{i}.pdf"
+        f.write_bytes(b"x" * 200)
+        os.utime(f, (1000 + i * 10, 1000 + i * 10))
+    prune_office_pdf_cache(cache_dir, max_files=2)
+    remaining = sorted(p.name for p in cache_dir.glob("*.pdf"))
+    assert remaining == ["old_3.pdf", "old_4.pdf"]
+
+    # Disable env var blocks backend detection
+    monkeypatch.setenv("MARU_NOTE_DISABLE_OFFICE_PDF", "1")
+    assert detect_office_pdf_backend(".docx") is None
+    assert detect_office_pdf_backend(".ppt") is None
+    monkeypatch.delenv("MARU_NOTE_DISABLE_OFFICE_PDF", raising=False)
+
+    # Legacy .doc and .ppt direct MD conversion give clear Korean errors
+    legacy_doc = tmp_path / "old.doc"
+    legacy_doc.write_bytes(b"legacy-doc")
+    with pytest.raises(DocImportError, match=".docx"):
+        import_document_to_markdown(legacy_doc)
+
+    legacy_ppt = tmp_path / "old.ppt"
+    legacy_ppt.write_bytes(b"legacy-ppt")
+    with pytest.raises(DocImportError, match=".pptx"):
+        import_document_to_markdown(legacy_ppt)

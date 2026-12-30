@@ -16,7 +16,7 @@ import zipfile
 from collections import deque
 from pathlib import Path
 
-VERSION = "1.20"
+VERSION = "1.30"
 ROOT = Path(__file__).resolve().parent.parent
 INSTALLER_DIR = ROOT / "installer"
 BUILD_DIR = INSTALLER_DIR / "build"

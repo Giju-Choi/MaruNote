@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Optional
 from urllib.parse import unquote
 
-from PySide6.QtCore import QEvent, QFileSystemWatcher, QPoint, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QEventLoop, QFileSystemWatcher, QPoint, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -93,6 +94,15 @@ from md_editor.md_tags import (
     DocumentTagSummary,
     analyze_markdown_tags_and_hashes,
     scan_folder_markdown_summaries,
+)
+from md_editor.office_viewer import (
+    OFFICE_PPT_EXTENSIONS,
+    OFFICE_VIEWER_EXTENSIONS,
+    OfficePdfConversionError,
+    OfficePdfResult,
+    convert_office_to_pdf,
+    detect_office_pdf_backend,
+    lookup_cached_office_pdf,
 )
 from md_editor.pdf_importer import pdf_bytes_to_markdown
 from md_editor.pdf_tab import PdfTab
@@ -329,7 +339,7 @@ class MainWindow(QMainWindow):
         self.toc_toggle_btn.setChecked(bool(self.settings.get("show_toc", True)))
 
         self.new_btn = _hdr_btn("file_plus", "새 문서 탭 열기 (Ctrl+T / Ctrl+N)", self.new_document)
-        self.open_btn = _hdr_btn("folder_open", "파일 열기 — MD·TXT·SQL·Python·BAT·JSON·PDF·Word·PPT·HTML·CSV (Ctrl+O)", self.open_file_dialog)
+        self.open_btn = _hdr_btn("folder_open", "파일 열기 — MD·TXT·SQL·Python·BAT·JSON·PDF·Word(.doc/.docx)·PPT(.ppt/.pptx)·HTML·CSV/TSV (Ctrl+O)", self.open_file_dialog)
         self.save_btn = _hdr_btn("save", "저장 (Ctrl+S) / 다른 이름으로 저장 (Ctrl+Shift+S)", lambda: self.save_file())
 
         self.file_title_label = QLabel("새 문서")
@@ -1339,7 +1349,12 @@ class MainWindow(QMainWindow):
                     getattr(self, attr).setEnabled(False)
             if hasattr(self, "status_mode_label"):
                 if tab.is_pdf_tab:
-                    mode_txt = "모드: PDF 뷰어 · 편집"
+                    if getattr(tab, "is_read_only_viewer", False):
+                        src = getattr(tab, "source_office_path", None)
+                        is_ppt = bool(src is not None and src.suffix.lower() in OFFICE_PPT_EXTENSIONS)
+                        mode_txt = "모드: PowerPoint 뷰어 (읽기 전용)" if is_ppt else "모드: Word 뷰어 (읽기 전용)"
+                    else:
+                        mode_txt = "모드: PDF 뷰어 · 편집"
                 elif getattr(tab, "draft_review_mode", False):
                     mode_txt = "모드: 원문 ↔ 수정본 (SSD 임시저장)"
                 else:
@@ -1762,6 +1777,30 @@ class MainWindow(QMainWindow):
         restored_count = 0
         used_initial_blank = False
         for item in tabs_data:
+            if item.get("kind") == "office_pdf":
+                fp_str = item.get("file_path")
+                if fp_str:
+                    fp = Path(fp_str)
+                    if fp.exists() and fp.is_file():
+                        pg = int(item.get("current_page", 0) or 0)
+                        pdf_preview = bool(item.get("is_preview", False))
+                        res = lookup_cached_office_pdf(fp)
+                        if res is None and detect_office_pdf_backend(fp.suffix.lower()) is not None:
+                            try:
+                                res = convert_office_to_pdf(fp)
+                            except OfficePdfConversionError:
+                                res = None
+                        if res is not None and self.open_office_viewer_tab(
+                            fp,
+                            res.pdf_path,
+                            engine_label=res.engine_label,
+                            initial_page=pg,
+                            activate=False,
+                            preview=pdf_preview,
+                        ):
+                            restored_count += 1
+                continue
+
             if item.get("kind") == "pdf":
                 fp_str = item.get("file_path")
                 if fp_str:
@@ -2071,18 +2110,65 @@ class MainWindow(QMainWindow):
         start_dir = str(cur.parent) if cur else str(Path.home())
         paths, _ = QFileDialog.getOpenFileNames(
             self,
-            "문서 열기 (MD · TXT · SQL · Python · BAT · JSON · PDF · Word · PPT · HTML · CSV)",
+            "문서 열기 (MD · TXT · SQL · Python · BAT · JSON · PDF · Word · PPT · HTML · CSV/TSV)",
             start_dir,
-            "지원 문서 (*.md *.markdown *.mdown *.mkd *.mdx *.txt *.sql *.py *.bat *.cmd *.json *.pdf *.docx *.pptx *.html *.htm *.csv *.tsv);;"
+            "지원 문서 (*.md *.markdown *.mdown *.mkd *.mdx *.txt *.sql *.py *.bat *.cmd *.json *.pdf *.doc *.docx *.ppt *.pptx *.html *.htm *.csv *.tsv);;"
             "Markdown 파일 (*.md *.markdown *.mdown *.mkd *.mdx);;"
             "코드 파일 — SQL / Python / BAT / JSON (*.sql *.py *.bat *.cmd *.json);;"
             "PDF 문서 (*.pdf);;"
             "텍스트 파일 (*.txt);;"
-            "Office / 웹 / 표 (*.docx *.pptx *.html *.htm *.csv *.tsv);;"
+            "Office / 웹 / 표 (*.doc *.docx *.ppt *.pptx *.html *.htm *.csv *.tsv);;"
             "모든 파일 (*.*)",
         )
         for path_str in paths:
             self.open_file(path_str)
+
+    def _convert_office_path_with_ui(
+        self, p: Path, *, force_refresh: bool = False
+    ) -> tuple[Optional[OfficePdfResult], str]:
+        if not force_refresh:
+            cached = lookup_cached_office_pdf(p)
+            if cached is not None:
+                return cached, ""
+
+        backend = detect_office_pdf_backend(p.suffix.lower())
+        if backend is None:
+            return None, "no_backend"
+
+        label = "MS Office" if backend == "ms_office" else "LibreOffice"
+        self.status_msg_label.setText(f"{label}로 PDF 뷰어 변환 중: {p.name} ...")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        done = threading.Event()
+        result_box: dict[str, object] = {}
+
+        def _run() -> None:
+            try:
+                result_box["result"] = convert_office_to_pdf(p, force_refresh=force_refresh)
+            except Exception as exc:  # pragma: no cover - captured cleanly
+                result_box["error"] = exc
+            finally:
+                done.set()
+
+        worker = threading.Thread(target=_run, daemon=True)
+        worker.start()
+        try:
+            while not done.wait(0.02):
+                QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        if "result" in result_box:
+            return result_box["result"], ""  # type: ignore[return-value]
+        err = result_box.get("error")
+        return None, str(err) if err is not None else "변환 실패"
+
+    def _reload_office_source(self, source_path: Path) -> tuple[Path, str]:
+        res, err = self._convert_office_path_with_ui(source_path, force_refresh=True)
+        if res is None:
+            raise OfficePdfConversionError(
+                err if err and err != "no_backend" else "MS Office 또는 LibreOffice로 다시 변환할 수 없습니다."
+            )
+        return res.pdf_path, res.engine_label
 
     def open_file(self, file_path: str | Path, preview: bool = False) -> bool:
         p = Path(file_path).resolve()
@@ -2096,7 +2182,55 @@ class MainWindow(QMainWindow):
         if p.suffix.lower() == ".pdf":
             return self.open_pdf_tab(p, preview=preview)
 
-        # Handle convertible document formats (DOCX / HTML / CSV / TSV -> Markdown)
+        # Open Office documents (.docx/.doc/.pptx/.ppt) in read-only PDF viewer when Office/LibreOffice is available
+        office_fallback_note = ""
+        if p.suffix.lower() in OFFICE_VIEWER_EXTENSIONS:
+            for idx, existing_tab in enumerate(self._tabs):
+                if (
+                    existing_tab.is_pdf_tab
+                    and getattr(existing_tab, "is_read_only_viewer", False)
+                    and getattr(existing_tab, "source_office_path", None) == p
+                ):
+                    was_preview = bool(getattr(existing_tab, "is_preview", False))
+                    if not preview and was_preview:
+                        self.pin_preview_tab(existing_tab)
+                    self.tab_bar.setCurrentIndex(idx)
+                    if not preview and was_preview:
+                        self.status_msg_label.setText(f"탭에 고정됨: {p.name}")
+                    elif preview:
+                        self.status_msg_label.setText(f"미리보기 탭으로 이동: {p.name}")
+                    else:
+                        self.status_msg_label.setText(f"열려 있는 뷰어 탭으로 이동: {p.name}")
+                    return True
+
+            office_res, office_err = self._convert_office_path_with_ui(p)
+            if office_res is not None:
+                return self.open_office_viewer_tab(
+                    p,
+                    office_res.pdf_path,
+                    engine_label=office_res.engine_label,
+                    preview=preview,
+                )
+
+            if p.suffix.lower() in (".doc", ".ppt"):
+                if office_err == "no_backend":
+                    msg = (
+                        f"'{p.name}' ({p.suffix.lower()}) 파일은 구형 바이너리 형식입니다.\n\n"
+                        "원본 서식 그대로 보려면 MS Office 또는 LibreOffice를 설치해 주세요.\n"
+                        f"(또는 원본 프로그램에서 .{'docx' if p.suffix.lower() == '.doc' else 'pptx'} 형식으로 저장 후 열어 주세요.)"
+                    )
+                else:
+                    msg = f"'{p.name}' 파일을 PDF 뷰어로 변환하지 못했습니다:\n{office_err}"
+                QMessageBox.warning(self, "Office 뷰어 열기 오류", msg)
+                return False
+
+            office_fallback_note = (
+                " (MS Office/LibreOffice 미감지로 마크다운 변환 표시)"
+                if office_err == "no_backend"
+                else " (PDF 변환 실패로 마크다운 변환 표시)"
+            )
+
+        # Handle convertible document formats (HTML / CSV / TSV, plus DOCX/PPTX fallback -> Markdown)
         if p.suffix.lower() in CONVERTIBLE_EXTENSIONS:
             for idx, existing_tab in enumerate(self._tabs):
                 if (
@@ -2175,11 +2309,11 @@ class MainWindow(QMainWindow):
                 self.settings.add_recent_file(p)
                 self._rebuild_recent_menu()
                 self.status_msg_label.setText(
-                    f"{badge} 변환 완료 ({summary}): {p.name} — 편집 후 Ctrl+S로 .md 저장 가능"
+                    f"{badge} 변환 완료 ({summary}): {p.name}{office_fallback_note} — 편집 후 Ctrl+S로 .md 저장 가능"
                 )
             else:
                 self.status_msg_label.setText(
-                    f"미리보기 ({badge}): {p.name} ({summary}) — '열기'·더블클릭·편집 시 탭에 고정됨"
+                    f"미리보기 ({badge}): {p.name} ({summary}){office_fallback_note} — '열기'·더블클릭·편집 시 탭에 고정됨"
                 )
             return True
 
@@ -2262,6 +2396,130 @@ class MainWindow(QMainWindow):
             self.status_msg_label.setText(f"열림: {p}{enc_note}")
         return True
 
+    def open_office_viewer_tab(
+        self,
+        source_path: str | Path,
+        pdf_path: str | Path,
+        *,
+        engine_label: str = "",
+        initial_page: int = 0,
+        activate: bool = True,
+        preview: bool = False,
+    ) -> bool:
+        src = Path(source_path).resolve()
+        rendered = Path(pdf_path).resolve()
+        if not src.is_file() or not rendered.is_file():
+            return False
+
+        for idx, existing_tab in enumerate(self._tabs):
+            if (
+                existing_tab.is_pdf_tab
+                and getattr(existing_tab, "is_read_only_viewer", False)
+                and getattr(existing_tab, "source_office_path", None) == src
+            ):
+                was_preview = bool(getattr(existing_tab, "is_preview", False))
+                if not preview and was_preview:
+                    self.pin_preview_tab(existing_tab)
+                if activate:
+                    self.tab_bar.setCurrentIndex(idx)
+                if initial_page > 0:
+                    existing_tab.jump_to_page(initial_page)
+                return True
+
+        reusable_preview = self._find_reusable_preview_tab() if preview else None
+        if preview and reusable_preview is not None and getattr(reusable_preview, "is_pdf_tab", False):
+            try:
+                reusable_preview.office_reload_callback = self._reload_office_source
+                reusable_preview.load_office_pdf(
+                    src, rendered, engine_label=engine_label, is_preview=True
+                )
+            except Exception as exc:
+                QMessageBox.warning(self, "Office 뷰어 오류", f"변환된 PDF를 열 수 없습니다:\n{exc}")
+                return False
+            idx = self._index_of_tab(reusable_preview)
+            if 0 < initial_page < reusable_preview.page_count():
+                reusable_preview.jump_to_page(initial_page)
+            self._sync_tab_header_and_title(reusable_preview)
+            if activate and idx >= 0:
+                if self.tab_bar.currentIndex() != idx:
+                    self.tab_bar.setCurrentIndex(idx)
+                else:
+                    self._on_tab_bar_changed(idx)
+            self._sync_file_watcher()
+            if self.toc_panel.current_folder() is None:
+                self.toc_panel.set_folder(src.parent)
+            self.toc_panel.highlight_active_file(src)
+            if activate:
+                eng = f" · {engine_label}" if engine_label else ""
+                self.status_msg_label.setText(
+                    f"미리보기 (읽기 전용{eng}): {src.name} — '열기'·더블클릭·'탭에 고정' 시 유지됨"
+                )
+            return True
+
+        pdf_tab = PdfTab(palette=self._palette, typo=self._typo)
+        pdf_tab.default_save_dir_getter = self._default_save_directory
+        pdf_tab.office_reload_callback = self._reload_office_source
+        try:
+            pdf_tab.load_office_pdf(src, rendered, engine_label=engine_label, is_preview=preview)
+        except Exception as exc:
+            pdf_tab.deleteLater()
+            QMessageBox.warning(self, "Office 뷰어 오류", f"변환된 PDF를 열 수 없습니다:\n{exc}")
+            return False
+
+        pdf_tab.dirty_changed.connect(lambda _d, t=pdf_tab: self._on_tab_dirty_changed(t))
+        pdf_tab.content_changed.connect(lambda t=pdf_tab: self._on_tab_content_changed(t))
+        pdf_tab.zoom_step_requested.connect(self.adjust_zoom)
+        pdf_tab.file_dropped.connect(self.open_file)
+        pdf_tab.status_message.connect(self.status_msg_label.setText)
+        pdf_tab.file_saved.connect(self._on_pdf_file_saved)
+        pdf_tab.pdf_copy_saved.connect(lambda ps: self._refresh_sidebar_folder_if_matches(Path(ps)))
+        pdf_tab.convert_to_markdown_requested.connect(
+            lambda t=pdf_tab: self.convert_pdf_tab_to_markdown(t)
+        )
+
+        if preview and reusable_preview is not None:
+            replace_idx = self._index_of_tab(reusable_preview)
+        elif activate and self._tabs and self.current_tab.is_reusable_blank():
+            replace_idx = self._index_of_tab(self.current_tab)
+        else:
+            replace_idx = -1
+
+        if replace_idx >= 0:
+            idx = self._replace_tab_widget(replace_idx, pdf_tab)
+        else:
+            self.tab_bar.blockSignals(True)
+            self._tabs.append(pdf_tab)
+            self.tabs_stack.addWidget(pdf_tab)
+            idx = self.tab_bar.addTab(pdf_tab.tab_label())
+            self.tab_bar.setTabToolTip(idx, pdf_tab.tooltip_text())
+            self.tab_bar.blockSignals(False)
+        self._sync_tab_header_and_title(pdf_tab)
+
+        if 0 < initial_page < pdf_tab.page_count():
+            pdf_tab.jump_to_page(initial_page)
+
+        if activate:
+            self.tab_bar.setCurrentIndex(idx)
+            self._on_tab_bar_changed(idx)
+        self._sync_file_watcher()
+        if self.toc_panel.current_folder() is None:
+            self.toc_panel.set_folder(src.parent)
+        self.toc_panel.highlight_active_file(src)
+        if not preview:
+            self.settings.add_recent_file(src)
+            self._rebuild_recent_menu()
+        if activate:
+            eng = f" · {engine_label}" if engine_label else ""
+            if preview:
+                self.status_msg_label.setText(
+                    f"미리보기 (읽기 전용{eng}): {src.name} — '열기'·더블클릭·'탭에 고정' 시 유지됨"
+                )
+            else:
+                self.status_msg_label.setText(
+                    f"문서 뷰어 열림 (읽기 전용{eng}): {src} ({pdf_tab.page_count()}페이지)"
+                )
+        return True
+
     def open_pdf_tab(
         self,
         file_path: str | Path,
@@ -2275,7 +2533,7 @@ class MainWindow(QMainWindow):
             return False
 
         for idx, existing_tab in enumerate(self._tabs):
-            if existing_tab.is_pdf_tab and existing_tab.file_path == p:
+            if existing_tab.is_pdf_tab and not getattr(existing_tab, "is_read_only_viewer", False) and existing_tab.file_path == p:
                 was_preview = bool(getattr(existing_tab, "is_preview", False))
                 if not preview and was_preview:
                     self.pin_preview_tab(existing_tab)
@@ -2332,6 +2590,7 @@ class MainWindow(QMainWindow):
         pdf_tab.file_dropped.connect(self.open_file)
         pdf_tab.status_message.connect(self.status_msg_label.setText)
         pdf_tab.file_saved.connect(self._on_pdf_file_saved)
+        pdf_tab.pdf_copy_saved.connect(lambda ps: self._refresh_sidebar_folder_if_matches(Path(ps)))
         pdf_tab.convert_to_markdown_requested.connect(
             lambda t=pdf_tab: self.convert_pdf_tab_to_markdown(t)
         )
@@ -2394,6 +2653,33 @@ class MainWindow(QMainWindow):
         src_tab = tab or self.current_tab
         if not getattr(src_tab, "is_pdf_tab", False):
             return False
+
+        office_src = getattr(src_tab, "source_office_path", None)
+        if getattr(src_tab, "is_read_only_viewer", False) and office_src is not None and office_src.suffix.lower() in (".docx", ".pptx"):
+            try:
+                md_text, badge, summary = import_document_to_markdown(office_src)
+            except Exception as exc:
+                QMessageBox.warning(self, "MD 변환 오류", f"문서를 마크다운으로 변환하지 못했습니다:\n{exc}")
+                return False
+            stem = office_src.stem
+            target_tab = self._create_tab(activate=True)
+            target_tab.load_markdown(
+                md_text,
+                file_path=None,
+                display_override=f"{stem}.md ({badge})",
+                suggested_save_path=office_src.with_suffix(".md"),
+                is_sample=False,
+                mark_dirty=True,
+                source_import_path=office_src,
+            )
+            self._sync_tab_header_and_title(target_tab)
+            self._sync_mode_chrome(target_tab)
+            self._refresh_toc_and_stats()
+            self.status_msg_label.setText(
+                f"{badge} → 마크다운 변환 완료 ({summary}): {stem}.md — Ctrl+S로 저장 가능"
+            )
+            return True
+
         try:
             md_text, pages = pdf_bytes_to_markdown(
                 src_tab.export_current_bytes(),

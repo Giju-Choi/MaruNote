@@ -45,6 +45,12 @@ export function getExtension(filename: string): string {
   return filename.slice(dot).toLowerCase();
 }
 
+const LEGACY_OFFICE_EXTS = new Set(['.doc', '.ppt']);
+
+export function isLegacyOfficeFilename(filename: string): boolean {
+  return LEGACY_OFFICE_EXTS.has(getExtension(filename));
+}
+
 export function isDocxFilename(filename: string, mimeType = ''): boolean {
   const ext = getExtension(filename);
   return DOCX_EXTS.has(ext) || mimeType === DOCX_MIME;
@@ -72,6 +78,7 @@ export function isBinaryDocumentFilename(filename: string, mimeType = ''): boole
     classifyFileKind(filename, mimeType) === 'pdf'
     || isDocxFilename(filename, mimeType)
     || isPptxFilename(filename, mimeType)
+    || isLegacyOfficeFilename(filename)
   );
 }
 
@@ -93,7 +100,7 @@ export function classifyFileKind(filename: string, mimeType = ''): DocKind {
 
 export function isSupportedFilename(filename: string, mimeType = ''): boolean {
   const ext = getExtension(filename);
-  if (SUPPORTED_EXTENSIONS.has(ext)) return true;
+  if (SUPPORTED_EXTENSIONS.has(ext) || LEGACY_OFFICE_EXTS.has(ext)) return true;
   const cleanMime = mimeType.split(';')[0].trim().toLowerCase();
   if (
     cleanMime === 'application/pdf'
@@ -105,6 +112,8 @@ export function isSupportedFilename(filename: string, mimeType = ''): boolean {
     || cleanMime === 'application/json'
     || cleanMime === 'text/markdown'
     || cleanMime === 'text/plain'
+    || cleanMime === 'application/msword'
+    || cleanMime === 'application/vnd.ms-powerpoint'
   ) {
     return true;
   }
@@ -122,8 +131,12 @@ export function getFileBadge(filename: string): { label: string; color: string }
       return { label: 'MDX', color: '#4F46E5' };
     case '.pdf':
       return { label: 'PDF', color: '#DC2626' };
+    case '.doc':
+      return { label: 'DOC', color: '#1D4ED8' };
     case '.docx':
       return { label: 'DOCX', color: '#2563EB' };
+    case '.ppt':
+      return { label: 'PPT', color: '#C2410C' };
     case '.pptx':
       return { label: 'PPTX', color: '#D24726' };
     case '.html':
@@ -156,7 +169,9 @@ export function getMimeTypeForFilename(filename: string): string {
   const ext = getExtension(filename);
   if (MARKDOWN_EXTS.has(ext)) return 'text/markdown; charset=utf-8';
   if (ext === '.pdf') return 'application/pdf';
+  if (ext === '.doc') return 'application/msword';
   if (ext === '.docx') return DOCX_MIME;
+  if (ext === '.ppt') return 'application/vnd.ms-powerpoint';
   if (ext === '.pptx') return PPTX_MIME;
   if (ext === '.html' || ext === '.htm') return 'text/html; charset=utf-8';
   if (ext === '.json') return 'application/json; charset=utf-8';

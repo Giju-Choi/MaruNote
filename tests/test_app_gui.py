@@ -667,9 +667,10 @@ def test_tab_context_helpers_close_others_and_right(qapp, tmp_path):
         _close_cleanly(win)
 
 
-def test_open_docx_html_csv_converts_to_markdown(qapp, tmp_path):
+def test_open_docx_html_csv_converts_to_markdown(qapp, tmp_path, monkeypatch):
     from md_editor.exporter import export_docx
 
+    monkeypatch.setenv("MARU_NOTE_DISABLE_OFFICE_PDF", "1")
     docx_p = tmp_path / "sample.docx"
     export_docx("# Word 제목\n\n워드 변환 테스트\n", docx_p, "Word 테스트", TypographyConfig())
 
@@ -3348,6 +3349,7 @@ def test_open_pptx_and_tsv_preview_pin_and_clean_save_as_title(qapp, tmp_path, m
     import zipfile
     from PySide6.QtWidgets import QFileDialog
 
+    monkeypatch.setenv("MARU_NOTE_DISABLE_OFFICE_PDF", "1")
     src_dir = tmp_path / "src"
     save_dir = tmp_path / "save"
     src_dir.mkdir()
@@ -3425,17 +3427,173 @@ def test_open_pptx_and_tsv_preview_pin_and_clean_save_as_title(qapp, tmp_path, m
         _close_cleanly(win)
 
 
+def test_office_pdf_read_only_viewer_mode_cache_reload_and_fallback(qapp, tmp_path, monkeypatch):
+    import pymupdf
+    from PySide6.QtWidgets import QFileDialog, QMenu, QMessageBox
+    from md_editor import app as app_mod
+    from md_editor.exporter import export_docx
+    from md_editor.office_viewer import OfficePdfResult
 
+    cache_dir = tmp_path / "office_cache"
+    cache_dir.mkdir()
+    monkeypatch.setenv("MARU_NOTE_OFFICE_CACHE_DIR", str(cache_dir))
 
+    # Build real sample documents
+    docx_p = tmp_path / "report.docx"
+    export_docx("# Word 보고서\n\n읽기 전용 뷰어 테스트\n", docx_p, "보고서", TypographyConfig())
+    doc_orig_bytes = docx_p.read_bytes()
 
+    legacy_doc_p = tmp_path / "legacy.doc"
+    legacy_doc_p.write_bytes(b"legacy-doc-bytes")
 
+    legacy_ppt_p = tmp_path / "slides.ppt"
+    legacy_ppt_p.write_bytes(b"legacy-ppt-bytes")
 
+    regular_pdf_p = tmp_path / "normal.pdf"
+    rpdf = pymupdf.open()
+    rpage = rpdf.new_page()
+    rpage.insert_text((72, 72), "Regular editable PDF")
+    rpdf.save(str(regular_pdf_p))
+    rpdf.close()
 
+    def _make_rendered_pdf(tag: str) -> Path:
+        out_p = cache_dir / f"{tag}.pdf"
+        doc = pymupdf.open()
+        for i in range(2):
+            pg = doc.new_page()
+            pg.insert_text((72, 72), f"{tag} page {i + 1}")
+        doc.save(str(out_p))
+        doc.close()
+        return out_p
 
+    convert_calls: list[tuple[Path, bool]] = []
 
+    def _fake_convert(src: Path, *, cache_dir=None, force_refresh: bool = False):
+        convert_calls.append((Path(src).resolve(), force_refresh))
+        tag = f"{Path(src).stem}_{len(convert_calls)}"
+        return OfficePdfResult(
+            pdf_path=_make_rendered_pdf(tag),
+            engine="ms_office",
+            engine_label="MS Office",
+            from_cache=False,
+        )
 
+    monkeypatch.setattr(app_mod, "detect_office_pdf_backend", lambda _ext: "ms_office")
+    monkeypatch.setattr(app_mod, "convert_office_to_pdf", _fake_convert)
+    monkeypatch.setattr(app_mod, "lookup_cached_office_pdf", lambda _p: None)
 
+    out_pdf_copy = tmp_path / "exported_copy.pdf"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(out_pdf_copy), "PDF 문서 (*.pdf)"))
 
+    warnings: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **kw: (warnings.append(str(a[2])) or QMessageBox.StandardButton.Ok))
 
+    from md_editor import pdf_tab as pdf_tab_mod
+
+    menu_actions: list[str] = []
+
+    class _FakeMenu(QMenu):
+        def exec(self, *args, **kwargs):
+            menu_actions.extend(act.text() for act in self.actions() if act.text())
+            return None
+
+    monkeypatch.setattr(pdf_tab_mod, "QMenu", _FakeMenu)
+
+    win = _make_window(tmp_path)
+    try:
+        # 1. Open .docx as read-only Office PDF viewer tab (preview)
+        assert win.open_file(docx_p, preview=True)
+        QApplication.processEvents()
+        tab = win.current_tab
+        assert tab.is_pdf_tab is True
+        assert tab.is_read_only_viewer is True
+        assert tab.is_preview is True
+        assert tab.is_dirty is False
+        assert tab.page_count() == 2
+        assert tab.source_office_path == docx_p.resolve()
+
+        # Verify edit toolbar hidden & viewer controls visible
+        assert tab.viewer_badge_label.isHidden() is False
+        assert "Word 뷰어 (읽기 전용)" in tab.viewer_badge_label.text()
+        assert tab.btn_open_external.isHidden() is False
+        assert tab.btn_save_pdf_copy.isHidden() is False
+        assert tab.btn_pages_menu.isHidden() is True
+        assert tab.btn_undo.isHidden() is True
+        assert tab._tool_buttons["highlight"][0].isHidden() is True
+        assert "읽기 전용 뷰어" in tab.status_summary_text()
+        assert "Word 뷰어 (읽기 전용)" in win.status_mode_label.text()
+
+        # 2. All mutations are strictly blocked
+        assert tab.add_note_on_page(0, 100, 100, "blocked") == 0
+        assert tab.add_highlight_on_page(0, [(50, 50, 150, 70)]) == 0
+        assert tab.rotate_page(0, 90) is False
+        assert tab.delete_page(0) is False
+        assert tab.move_page(0, 1) is False
+        tab.set_active_tool("highlight")
+        assert tab.active_tool() == "select"
+        tab.set_dirty(True)
+        assert tab.is_dirty is False
+        assert tab.total_annotation_count() == 0
+
+        # 3. Context menu in read-only mode has no edit actions
+        pw = tab._page_widgets[0]
+        pw._selected_text = "sample text"
+        from PySide6.QtCore import QPoint
+        from PySide6.QtGui import QContextMenuEvent
+        pw.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint(10, 10), QPoint(10, 10)))
+        assert menu_actions == ["선택 텍스트 복사"]
+
+        # 4. Ctrl+S / save_file saves a PDF copy without touching original .docx
+        assert win.save_file(tab) is True
+        assert out_pdf_copy.is_file() and out_pdf_copy.stat().st_size > 100
+        assert docx_p.read_bytes() == doc_orig_bytes
+        assert tab.source_office_path == docx_p.resolve()
+
+        # 5. External reload re-converts while preserving current page
+        tab.jump_to_page(1)
+        prev_calls = len(convert_calls)
+        assert tab.reload_from_disk() is True
+        assert len(convert_calls) == prev_calls + 1
+        assert convert_calls[-1][1] is True
+        assert tab.current_page_index() == 1
+
+        # 6. Session serialize entry records office_pdf
+        entry = tab.serialize_session_entry()
+        assert entry is not None and entry["kind"] == "office_pdf"
+        assert Path(entry["file_path"]).resolve() == docx_p.resolve()
+        assert entry["current_page"] == 1
+
+        # 7. MD로 변환 opens editable Markdown from original .docx
+        assert win.convert_pdf_tab_to_markdown(tab) is True
+        assert not win.current_tab.is_pdf_tab
+        assert "Word 보고서" in win.current_tab.current_markdown()
+
+        # 8. Legacy .doc and .ppt open in read-only viewer when backend exists
+        assert win.open_file(legacy_ppt_p, preview=True)
+        ppt_tab = win.current_tab
+        assert ppt_tab.is_pdf_tab is True
+        assert ppt_tab.is_read_only_viewer is True
+        assert "PowerPoint 뷰어 (읽기 전용)" in ppt_tab.viewer_badge_label.text()
+
+        # 9. Reusing preview tab for regular PDF cleanly restores full PDF edit mode
+        assert win.open_file(regular_pdf_p, preview=True)
+        assert win.current_tab is ppt_tab
+        assert ppt_tab.is_read_only_viewer is False
+        assert ppt_tab.btn_pages_menu.isHidden() is False
+        assert ppt_tab._tool_buttons["highlight"][0].isHidden() is False
+        assert ppt_tab.viewer_badge_label.isHidden() is True
+
+        # 10. When backend is unavailable: .docx falls back to MD, .doc shows Korean warning
+        monkeypatch.setattr(app_mod, "detect_office_pdf_backend", lambda _ext: None)
+        assert win.open_file(legacy_doc_p) is False
+        assert warnings and "MS Office" in warnings[-1]
+
+        new_docx = tmp_path / "fallback.docx"
+        export_docx("# 폴백 문서\n\n마크다운 전환\n", new_docx, "폴백", TypographyConfig())
+        assert win.open_file(new_docx) is True
+        assert not win.current_tab.is_pdf_tab
+        assert "폴백 문서" in win.current_tab.current_markdown()
+    finally:
+        _close_cleanly(win)
 
 

@@ -2,7 +2,7 @@ import type { PdfAnnotation } from './pdfEditor';
 
 export type StorageProviderId = 'vault' | 'local' | 'gdrive' | 'onedrive' | 'dropbox';
 
-export type DocKind = 'markdown' | 'code' | 'pdf' | 'compare';
+export type DocKind = 'markdown' | 'code' | 'pdf' | 'docx' | 'compare';
 
 export type EditorMode = 'wysiwyg' | 'split' | 'raw' | 'read';
 
@@ -55,6 +55,9 @@ export interface DocumentTabState {
   savedContent: string;
   pdfBytes?: Uint8Array;
   pdfAnnotations?: PdfAnnotation[];
+  docxBytes?: Uint8Array;
+  docxHtml?: string;
+  docxHeadings?: HeadingItem[];
   compareData?: CompareTabData;
   dirty: boolean;
   mode: EditorMode;

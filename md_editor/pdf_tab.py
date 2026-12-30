@@ -56,6 +56,7 @@ from PySide6.QtWidgets import (
 
 from md_editor.icons import make_icon
 from md_editor.md_codec import DocumentStats, TocEntry, TypographyConfig
+from md_editor.office_viewer import OFFICE_PPT_EXTENSIONS, open_in_default_app
 from md_editor.pdf_fonts import (
     FontMatchResult,
     PdfTextStyle,
@@ -415,6 +416,7 @@ class _PdfPageWidget(QWidget):
         scale: float,
         tool_getter: Callable[[], str],
         page_getter: Callable[[int], Optional[pymupdf.Page]],
+        read_only_getter: Callable[[], bool] = lambda: False,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -424,6 +426,7 @@ class _PdfPageWidget(QWidget):
         self._scale = max(0.25, float(scale))
         self._tool_getter = tool_getter
         self._page_getter = page_getter
+        self._read_only_getter = read_only_getter
 
         self._pixmap: Optional[QPixmap] = None
         self._rendered_scale: float = 0.0
@@ -744,45 +747,47 @@ class _PdfPageWidget(QWidget):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            tool = self._tool_getter()
+            read_only = bool(self._read_only_getter())
+            tool = "select" if read_only else self._tool_getter()
             pt = self._to_pdf_pt(event.position())
             self._drag_start_pt = pt
             self._drag_end_pt = pt
             self._dragging = True
 
             if tool == "select":
-                # 1. Check 8 resize handles of currently selected annotation
-                handle = self._hit_resize_handle(pt[0], pt[1])
-                if handle and self._selected_annot_rect_pt is not None:
-                    self._interaction_mode = "resize_annot"
-                    self._resize_handle = handle
-                    self._interaction_orig_rect = self._selected_annot_rect_pt
-                    self._preview_rect_pt = self._selected_annot_rect_pt
-                    self.setCursor(self._cursor_for_handle(handle))
-                    self.update()
-                    event.accept()
-                    return
+                if not read_only:
+                    # 1. Check 8 resize handles of currently selected annotation
+                    handle = self._hit_resize_handle(pt[0], pt[1])
+                    if handle and self._selected_annot_rect_pt is not None:
+                        self._interaction_mode = "resize_annot"
+                        self._resize_handle = handle
+                        self._interaction_orig_rect = self._selected_annot_rect_pt
+                        self._preview_rect_pt = self._selected_annot_rect_pt
+                        self.setCursor(self._cursor_for_handle(handle))
+                        self.update()
+                        event.accept()
+                        return
 
-                # 2. Check movable annotations (FreeText, Stamp, Text)
-                hit = self._find_annot_info_at(pt[0], pt[1])
-                if hit is not None and hit.type_name in _MOVABLE_ANNOT_TYPES:
-                    self.clear_selection()
-                    self.set_selected_annot(hit.xref, hit.rect_vis, hit.type_name)
-                    self.annot_selected.emit(self.page_index, hit.xref)
-                    self._interaction_mode = "move_annot"
-                    self._interaction_orig_rect = hit.rect_vis
-                    self._preview_rect_pt = hit.rect_vis
-                    self.setCursor(Qt.CursorShape.SizeAllCursor)
-                    self.update()
-                    event.accept()
-                    return
+                    # 2. Check movable annotations (FreeText, Stamp, Text)
+                    hit = self._find_annot_info_at(pt[0], pt[1])
+                    if hit is not None and hit.type_name in _MOVABLE_ANNOT_TYPES:
+                        self.clear_selection()
+                        self.set_selected_annot(hit.xref, hit.rect_vis, hit.type_name)
+                        self.annot_selected.emit(self.page_index, hit.xref)
+                        self._interaction_mode = "move_annot"
+                        self._interaction_orig_rect = hit.rect_vis
+                        self._preview_rect_pt = hit.rect_vis
+                        self.setCursor(Qt.CursorShape.SizeAllCursor)
+                        self.update()
+                        event.accept()
+                        return
 
                 # 3. Clicking empty area clears annotation selection and starts text selection
                 if self._selected_annot_xref >= 0:
                     self.clear_annot_selection()
                     self.annot_selected.emit(self.page_index, -1)
                 self._interaction_mode = "select_text"
-                self._update_cursor_for_tool(tool)
+                self._update_cursor_for_tool("select")
                 self.update()
                 event.accept()
                 return
@@ -795,11 +800,12 @@ class _PdfPageWidget(QWidget):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
-        tool = self._tool_getter()
+        read_only = bool(self._read_only_getter())
+        tool = "select" if read_only else self._tool_getter()
         pt = self._to_pdf_pt(event.position())
         if self._dragging:
             self._drag_end_pt = pt
-            if self._interaction_mode == "move_annot" and self._interaction_orig_rect and self._drag_start_pt:
+            if not read_only and self._interaction_mode == "move_annot" and self._interaction_orig_rect and self._drag_start_pt:
                 dx = pt[0] - self._drag_start_pt[0]
                 dy = pt[1] - self._drag_start_pt[1]
                 ox0, oy0, ox1, oy1 = self._interaction_orig_rect
@@ -811,7 +817,7 @@ class _PdfPageWidget(QWidget):
                 self.update()
                 event.accept()
                 return
-            if self._interaction_mode == "resize_annot" and self._interaction_orig_rect:
+            if not read_only and self._interaction_mode == "resize_annot" and self._interaction_orig_rect:
                 keep_aspect = (
                     self._selected_annot_type == "Stamp"
                     and not (event.modifiers() & Qt.KeyboardModifier.AltModifier)
@@ -827,6 +833,12 @@ class _PdfPageWidget(QWidget):
             return
 
         # Hover cursor & tooltip
+        if read_only:
+            self.setCursor(Qt.CursorShape.IBeamCursor)
+            self.setToolTip("")
+            super().mouseMoveEvent(event)
+            return
+
         if tool == "select":
             handle = self._hit_resize_handle(pt[0], pt[1])
             if handle:
@@ -848,6 +860,9 @@ class _PdfPageWidget(QWidget):
         super().mouseMoveEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:
+        if bool(self._read_only_getter()):
+            super().mouseDoubleClickEvent(event)
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             pt = self._to_pdf_pt(event.position())
             hit = self._find_annot_info_at(pt[0], pt[1])
@@ -894,7 +909,7 @@ class _PdfPageWidget(QWidget):
             ry0, ry1 = min(start_pt[1], end_pt[1]), max(start_pt[1], end_pt[1])
             w_pt = rx1 - rx0
             h_pt = ry1 - ry0
-            tool = self._tool_getter()
+            tool = "select" if bool(self._read_only_getter()) else self._tool_getter()
 
             if tool == "select":
                 if w_pt < 3.0 and h_pt < 3.0:
@@ -961,6 +976,14 @@ class _PdfPageWidget(QWidget):
         super().wheelEvent(event)
 
     def contextMenuEvent(self, event) -> None:
+        if bool(self._read_only_getter()):
+            if not self._selected_text:
+                return
+            menu = QMenu(self)
+            menu.addAction("선택 텍스트 복사", self._copy_selected)
+            menu.exec(event.globalPos())
+            return
+
         pt = self._to_pdf_pt(QPointF(event.pos()))
         hit = self._find_annot_info_at(pt[0], pt[1])
         menu = QMenu(self)
@@ -1139,6 +1162,7 @@ class PdfTab(QWidget):
     status_message = Signal(str)
     convert_to_markdown_requested = Signal()
     file_saved = Signal(str)
+    pdf_copy_saved = Signal(str)
 
     _MAX_UNDO = 15
 
@@ -1159,6 +1183,11 @@ class PdfTab(QWidget):
         self.is_dirty: bool = False
         self.is_preview: bool = False
         self.is_sample: bool = False
+        self.is_read_only_viewer: bool = False
+        self.source_office_path: Optional[Path] = None
+        self.rendered_pdf_path: Optional[Path] = None
+        self.office_engine_label: str = ""
+        self.office_reload_callback: Optional[Callable[[Path], tuple[Path, str]]] = None
         self.default_save_dir_getter: Optional[Callable[[], Optional[Path]]] = None
         self.mode: str = "pdf"
         self.code_language: str = ""
@@ -1241,7 +1270,7 @@ class PdfTab(QWidget):
         if fw is self.find_input:
             self.find_input.undo()
             return
-        if fw is self.page_spin:
+        if fw is self.page_spin or self.is_read_only_viewer:
             return
         self.undo()
 
@@ -1250,7 +1279,7 @@ class PdfTab(QWidget):
         if fw is self.find_input:
             self.find_input.redo()
             return
-        if fw is self.page_spin:
+        if fw is self.page_spin or self.is_read_only_viewer:
             return
         self.redo()
 
@@ -1264,12 +1293,12 @@ class PdfTab(QWidget):
         self.copy()
 
     def _handle_shortcut_delete(self) -> None:
-        if self._is_text_input_focused():
+        if self._is_text_input_focused() or self.is_read_only_viewer:
             return
         self.delete_selected_annot()
 
     def _handle_shortcut_nudge(self, dx: float, dy: float) -> None:
-        if self._is_text_input_focused():
+        if self._is_text_input_focused() or self.is_read_only_viewer:
             return
         self.nudge_selected_annot(dx, dy)
 
@@ -1319,6 +1348,15 @@ class PdfTab(QWidget):
 
     def tooltip_text(self) -> str:
         loc = str(self.file_path) if self.file_path else "저장되지 않은 PDF"
+        if self.is_read_only_viewer:
+            eng = f" · 변환: {self.office_engine_label}" if self.office_engine_label else ""
+            header = f"[미리보기] {loc}" if self.is_preview else loc
+            hint = (
+                "\n더블클릭하거나 '열기'·'탭에 고정' 시 탭에 고정됩니다"
+                if self.is_preview
+                else ""
+            )
+            return f"{header}\n읽기 전용 뷰어 · {self.page_count()}페이지{eng}{hint}"
         if self.is_preview:
             return (
                 f"[미리보기] {loc}\n"
@@ -1334,7 +1372,7 @@ class PdfTab(QWidget):
         return str(self.file_path.parent) if self.file_path is not None else None
 
     def set_dirty(self, dirty: bool) -> None:
-        val = bool(dirty)
+        val = False if self.is_read_only_viewer else bool(dirty)
         was_preview = self.is_preview
         if val and self.is_preview:
             self.is_preview = False
@@ -1385,6 +1423,15 @@ class PdfTab(QWidget):
         self.refresh_disk_signature()
 
     def serialize_session_entry(self) -> Optional[dict]:
+        if self.is_read_only_viewer:
+            if self.source_office_path is None:
+                return None
+            return {
+                "kind": "office_pdf",
+                "file_path": str(self.source_office_path),
+                "current_page": self._current_page,
+                "is_preview": bool(self.is_preview),
+            }
         if self.file_path is None:
             return None
         return {
@@ -1465,7 +1512,15 @@ class PdfTab(QWidget):
         tb.addWidget(self.page_spin)
         tb.addWidget(self.page_total_label)
         tb.addWidget(self.btn_next_page)
-        tb.addWidget(self._make_vsep())
+        self._edit_sep_1 = self._make_vsep()
+        tb.addWidget(self._edit_sep_1)
+
+        # Read-only Office Viewer Controls (shown only when is_read_only_viewer=True)
+        self.viewer_badge_label = QLabel("")
+        self.viewer_badge_label.setObjectName("DocStatsLabel")
+        self.viewer_badge_label.setStyleSheet("font-weight: 600; padding: 0 6px;")
+        self.viewer_badge_label.hide()
+        tb.addWidget(self.viewer_badge_label)
 
         # Exclusive interactive tool buttons
         self.tool_group = QButtonGroup(self)
@@ -1501,7 +1556,8 @@ class PdfTab(QWidget):
             tb.addWidget(btn)
         self._tool_buttons["select"][0].setChecked(True)
 
-        tb.addWidget(self._make_vsep())
+        self._edit_sep_2 = self._make_vsep()
+        tb.addWidget(self._edit_sep_2)
 
         self.btn_undo = QToolButton()
         self.btn_undo.setObjectName("PdfActionBtn")
@@ -1519,7 +1575,8 @@ class PdfTab(QWidget):
 
         tb.addWidget(self.btn_undo)
         tb.addWidget(self.btn_redo)
-        tb.addWidget(self._make_vsep())
+        self._edit_sep_3 = self._make_vsep()
+        tb.addWidget(self._edit_sep_3)
 
         # Page Operations Menu Button
         self.btn_pages_menu = QToolButton()
@@ -1544,6 +1601,26 @@ class PdfTab(QWidget):
         tb.addWidget(self.btn_pages_menu)
 
         tb.addStretch(1)
+
+        self.btn_open_external = QToolButton()
+        self.btn_open_external.setObjectName("PdfActionBtn")
+        self.btn_open_external.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.btn_open_external.setText("원본 앱으로 열기")
+        self.btn_open_external.setToolTip("기본 연결 프로그램(Word/PowerPoint 등)에서 원본 문서 열기")
+        self.btn_open_external.setIconSize(QSize(13, 13))
+        self.btn_open_external.clicked.connect(self._on_open_external_clicked)
+        self.btn_open_external.hide()
+        tb.addWidget(self.btn_open_external)
+
+        self.btn_save_pdf_copy = QToolButton()
+        self.btn_save_pdf_copy.setObjectName("PdfActionBtn")
+        self.btn_save_pdf_copy.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.btn_save_pdf_copy.setText("PDF로 저장")
+        self.btn_save_pdf_copy.setToolTip("현재 렌더링된 문서를 새 PDF 파일로 저장 (원본 Office 파일 보존)")
+        self.btn_save_pdf_copy.setIconSize(QSize(13, 13))
+        self.btn_save_pdf_copy.clicked.connect(lambda: self.save_pdf_copy())
+        self.btn_save_pdf_copy.hide()
+        tb.addWidget(self.btn_save_pdf_copy)
 
         self.btn_convert_md = QToolButton()
         self.btn_convert_md.setObjectName("PdfConvertBtn")
@@ -1640,6 +1717,8 @@ class PdfTab(QWidget):
         self.btn_undo.setIcon(make_icon("undo", p.text, size=15))
         self.btn_redo.setIcon(make_icon("redo", p.text, size=15))
         self.btn_pages_menu.setIcon(make_icon("pages", p.text, size=14))
+        self.btn_open_external.setIcon(make_icon("external_link", p.text, size=13))
+        self.btn_save_pdf_copy.setIcon(make_icon("save", p.text, size=13))
 
         if (scale_changed or rerender) and self._doc is not None:
             for pw in self._page_widgets:
@@ -1647,7 +1726,50 @@ class PdfTab(QWidget):
                 if page is not None:
                     pw.update_geometry_spec(page.rect.width, page.rect.height, self._scale)
 
+    def _apply_read_only_mode(self, read_only: bool) -> None:
+        ro = bool(read_only)
+        self.is_read_only_viewer = ro
+        for _k, (btn, _icon_name) in self._tool_buttons.items():
+            btn.setVisible(not ro)
+        self._edit_sep_1.setVisible(not ro)
+        self._edit_sep_2.setVisible(not ro)
+        self._edit_sep_3.setVisible(not ro)
+        self.btn_undo.setVisible(not ro)
+        self.btn_redo.setVisible(not ro)
+        self.btn_pages_menu.setVisible(not ro)
+
+        self.viewer_badge_label.setVisible(ro)
+        self.btn_open_external.setVisible(ro)
+        self.btn_save_pdf_copy.setVisible(ro)
+        if ro:
+            src = self.source_office_path or self.file_path
+            is_ppt = bool(src is not None and src.suffix.lower() in OFFICE_PPT_EXTENSIONS)
+            badge = "PowerPoint 뷰어 (읽기 전용)" if is_ppt else "Word 뷰어 (읽기 전용)"
+            if self.office_engine_label:
+                badge = f"{badge} · {self.office_engine_label}"
+            self.viewer_badge_label.setText(badge)
+            self._current_tool = "select"
+            self._pending_image = None
+            self._clear_selected_annot()
+            self._tool_buttons["select"][0].setChecked(True)
+            self.btn_convert_md.setToolTip("문서 내용을 마크다운(.md)으로 변환하여 새 탭에서 편집")
+        else:
+            self.viewer_badge_label.setText("")
+            self.btn_convert_md.setToolTip("현재 PDF 내용을 마크다운(.md) 문서로 변환하여 새 탭에서 편집")
+
+    def _on_open_external_clicked(self) -> None:
+        target = self.source_office_path or self.file_path
+        if target is None or not target.exists():
+            QMessageBox.warning(self, "열기 오류", "원본 파일을 찾을 수 없습니다.")
+            return
+        if not open_in_default_app(target):
+            QMessageBox.warning(self, "열기 오류", f"기본 프로그램으로 파일을 열지 못했습니다:\n{target}")
+        else:
+            self.status_message.emit(f"원본 앱으로 열었습니다: {target.name}")
+
     def set_active_tool(self, tool: str) -> None:
+        if self.is_read_only_viewer and tool != "select":
+            return
         if tool not in self._tool_buttons:
             return
         self._current_tool = tool
@@ -1744,7 +1866,11 @@ class PdfTab(QWidget):
             self._doc.close()
         self._doc = doc
         self.file_path = p
+        self.source_office_path = None
+        self.rendered_pdf_path = None
+        self.office_engine_label = ""
         self.suggested_save_path = p
+        self._apply_read_only_mode(False)
         self._undo_stack.clear()
         self._redo_stack.clear()
         self._search_matches.clear()
@@ -1759,7 +1885,66 @@ class PdfTab(QWidget):
         self._rebuild_page_widgets()
         self._sync_nav_and_undo_controls()
 
+    def load_office_pdf(
+        self,
+        source_path: str | Path,
+        pdf_path: str | Path,
+        *,
+        engine_label: str = "",
+        is_preview: bool = False,
+    ) -> None:
+        src = Path(source_path).resolve()
+        rendered = Path(pdf_path).resolve()
+        raw = rendered.read_bytes()
+        doc = pymupdf.open(stream=raw, filetype="pdf")
+        if doc.needs_pass and not doc.authenticate(""):
+            doc.close()
+            raise RuntimeError("변환된 PDF가 암호로 보호되어 열 수 없습니다.")
+        if len(doc) == 0:
+            doc.close()
+            raise RuntimeError("페이지가 없는 빈 문서입니다.")
+
+        if self._doc is not None:
+            self._doc.close()
+        self._doc = doc
+        self.file_path = src
+        self.source_office_path = src
+        self.rendered_pdf_path = rendered
+        self.office_engine_label = engine_label
+        self.suggested_save_path = src.with_suffix(".pdf")
+        self._apply_read_only_mode(True)
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+        self._search_matches.clear()
+        self._search_index = -1
+        self._picked_style = None
+        self._selected_annot = None
+        self._pending_image = None
+        self._current_page = 0
+        self.is_dirty = False
+        self.is_preview = bool(is_preview)
+        self.dirty_changed.emit(False)
+        self.refresh_disk_signature()
+        self._rebuild_page_widgets()
+        self._sync_nav_and_undo_controls()
+
     def reload_from_disk(self) -> bool:
+        if self.is_read_only_viewer:
+            if self.source_office_path is None or not self.source_office_path.exists():
+                return False
+            if self.office_reload_callback is None:
+                return False
+            prev_page = self._current_page
+            new_pdf_path, new_engine = self.office_reload_callback(self.source_office_path)
+            self.load_office_pdf(
+                self.source_office_path,
+                new_pdf_path,
+                engine_label=new_engine or self.office_engine_label,
+                is_preview=self.is_preview,
+            )
+            self.jump_to_page(min(prev_page, max(0, self.page_count() - 1)))
+            self.status_message.emit(f"문서 다시 불러옴: {self.source_office_path.name}")
+            return True
         if self.file_path is None or not self.file_path.exists():
             return False
         prev_page = self._current_page
@@ -1768,9 +1953,52 @@ class PdfTab(QWidget):
         self.status_message.emit(f"PDF 다시 불러옴: {self.file_path.name}")
         return True
 
+    def save_pdf_copy(
+        self,
+        default_dir: Optional[Path] = None,
+        target_path: Optional[Path] = None,
+    ) -> bool:
+        """Save rendered PDF pages to a separate .pdf file without modifying the Office source."""
+        if self._doc is None:
+            return False
+        if target_path is None:
+            src = self.source_office_path or self.file_path
+            stem = src.stem if src is not None else Path(self.display_title()).stem
+            save_dir = default_dir or (self.default_save_dir_getter() if self.default_save_dir_getter else None)
+            if save_dir is not None and save_dir.exists() and save_dir.is_dir():
+                base_dir = save_dir
+            elif src is not None:
+                base_dir = src.parent
+            else:
+                base_dir = Path.home()
+            path_str, _ = QFileDialog.getSaveFileName(
+                self,
+                "PDF로 저장",
+                str(base_dir / f"{stem}.pdf"),
+                "PDF 문서 (*.pdf);;모든 파일 (*.*)",
+            )
+            if not path_str:
+                return False
+            target = Path(path_str)
+        else:
+            target = Path(target_path)
+        if not target.suffix:
+            target = target.with_suffix(".pdf")
+        resolved = target.resolve()
+        try:
+            save_pdf_atomic(self._doc, resolved)
+        except Exception as exc:
+            QMessageBox.critical(self, "PDF 저장 오류", f"PDF 저장에 실패했습니다:\n{exc}")
+            return False
+        self.pdf_copy_saved.emit(str(resolved))
+        self.status_message.emit(f"PDF 사본 저장 완료: {resolved}")
+        return True
+
     def save_pdf(self, target_path: Optional[Path] = None) -> bool:
         if self._doc is None:
             return False
+        if self.is_read_only_viewer:
+            return self.save_pdf_copy(target_path=target_path)
         if target_path is None:
             if self.file_path is None:
                 return self.save_pdf_as()
@@ -1793,6 +2021,8 @@ class PdfTab(QWidget):
     def save_pdf_as(self, default_dir: Optional[Path] = None) -> bool:
         if self._doc is None:
             return False
+        if self.is_read_only_viewer:
+            return self.save_pdf_copy(default_dir=default_dir)
         save_dir = default_dir or (self.default_save_dir_getter() if self.default_save_dir_getter else None)
         if save_dir is not None and save_dir.exists() and save_dir.is_dir():
             default_name = self.file_path.name if self.file_path is not None else self.display_title()
@@ -1854,7 +2084,7 @@ class PdfTab(QWidget):
     # ------------------------------------------------------------------
 
     def _push_undo_snapshot(self) -> None:
-        if self._doc is None:
+        if self._doc is None or self.is_read_only_viewer:
             return
         self._undo_stack.append(bytes(self._doc.tobytes(deflate=True)))
         if len(self._undo_stack) > self._MAX_UNDO:
@@ -1862,6 +2092,8 @@ class PdfTab(QWidget):
         self._redo_stack.clear()
 
     def _restore_bytes(self, snapshot: bytes) -> None:
+        if self.is_read_only_viewer:
+            return
         prev_len = self.page_count()
         new_doc = pymupdf.open(stream=snapshot, filetype="pdf")
         if self._doc is not None:
@@ -1883,7 +2115,7 @@ class PdfTab(QWidget):
         self.content_changed.emit()
 
     def undo(self) -> None:
-        if not self._undo_stack or self._doc is None:
+        if self.is_read_only_viewer or not self._undo_stack or self._doc is None:
             return
         self._redo_stack.append(bytes(self._doc.tobytes(deflate=True)))
         snap = self._undo_stack.pop()
@@ -1891,7 +2123,7 @@ class PdfTab(QWidget):
         self.status_message.emit("PDF 변경사항을 실행 취소했습니다.")
 
     def redo(self) -> None:
-        if not self._redo_stack or self._doc is None:
+        if self.is_read_only_viewer or not self._redo_stack or self._doc is None:
             return
         self._undo_stack.append(bytes(self._doc.tobytes(deflate=True)))
         if len(self._undo_stack) > self._MAX_UNDO:
@@ -1960,6 +2192,9 @@ class PdfTab(QWidget):
     def status_summary_text(self) -> str:
         n_pages = self.page_count()
         cur = min(n_pages, self._current_page + 1) if n_pages else 0
+        if self.is_read_only_viewer:
+            eng = f" ({self.office_engine_label})" if self.office_engine_label else ""
+            return f"페이지: {cur} / {n_pages}  |  읽기 전용 뷰어{eng}"
         annots = self.total_annotation_count()
         return f"페이지: {cur} / {n_pages}  |  주석: {annots}개"
 
@@ -2008,6 +2243,7 @@ class PdfTab(QWidget):
                 scale=self._scale,
                 tool_getter=lambda: self._current_tool,
                 page_getter=self._get_page,
+                read_only_getter=lambda: self.is_read_only_viewer,
             )
             pw.markup_requested.connect(self._on_markup_requested)
             pw.note_requested.connect(self._on_note_requested)
@@ -2090,6 +2326,8 @@ class PdfTab(QWidget):
         kind: str,
         rects: list[tuple[float, float, float, float] | pymupdf.Rect],
     ) -> int:
+        if self.is_read_only_viewer:
+            return 0
         page = self._get_page(page_index)
         if page is None or not rects:
             return 0
@@ -2127,6 +2365,8 @@ class PdfTab(QWidget):
         return self._apply_markup(page_index, "strikeout", rects)
 
     def _on_markup_requested(self, page_index: int, kind: str, rects: list) -> None:
+        if self.is_read_only_viewer:
+            return
         self._apply_markup(page_index, kind, rects)
         if 0 <= page_index < len(self._page_widgets):
             self._page_widgets[page_index].clear_selection()
@@ -2135,6 +2375,8 @@ class PdfTab(QWidget):
     def add_note_on_page(
         self, page_index: int, x_pt: float, y_pt: float, text: str
     ) -> int:
+        if self.is_read_only_viewer:
+            return 0
         page = self._get_page(page_index)
         clean = (text or "").strip()
         if page is None or not clean:
@@ -2151,6 +2393,8 @@ class PdfTab(QWidget):
         return int(annot.xref)
 
     def _on_note_requested(self, page_index: int, x_pt: float, y_pt: float) -> None:
+        if self.is_read_only_viewer:
+            return
         text, ok = QInputDialog.getMultiLineText(
             self, "PDF 메모 추가", "메모(스티키 노트) 내용을 입력하세요:"
         )
@@ -2240,6 +2484,8 @@ class PdfTab(QWidget):
         return style
 
     def _on_eyedropper_requested(self, page_index: int, x_pt: float, y_pt: float) -> None:
+        if self.is_read_only_viewer:
+            return
         style = self.pick_style_at(page_index, x_pt, y_pt)
         if style is None:
             self.status_message.emit("클릭한 위치 주변에서 복사할 PDF 텍스트를 찾지 못했습니다.")
@@ -2266,6 +2512,8 @@ class PdfTab(QWidget):
         style: Optional[PdfTextStyle] = None,
         auto_match_font: bool = False,
     ) -> int:
+        if self.is_read_only_viewer:
+            return 0
         page = self._get_page(page_index)
         clean = (text or "").strip()
         if page is None or not clean:
@@ -2306,6 +2554,8 @@ class PdfTab(QWidget):
     def _on_freetext_requested(
         self, page_index: int, x0: float, y0: float, x1: float, y1: float
     ) -> None:
+        if self.is_read_only_viewer:
+            return
         page = self._get_page(page_index)
         if page is None:
             return
@@ -2340,6 +2590,8 @@ class PdfTab(QWidget):
         style: PdfTextStyle,
     ) -> int:
         """Replace text and styling of an existing FreeText annotation as a single undo step."""
+        if self.is_read_only_viewer:
+            return 0
         page = self._get_page(page_index)
         clean = (new_text or "").strip()
         if page is None or not clean:
@@ -2365,6 +2617,8 @@ class PdfTab(QWidget):
         return new_xref
 
     def _on_annot_edit_requested(self, page_index: int, xref: int) -> None:
+        if self.is_read_only_viewer:
+            return
         page = self._get_page(page_index)
         if page is None:
             return
@@ -2416,6 +2670,8 @@ class PdfTab(QWidget):
         new_rect_vis: tuple[float, float, float, float] | pymupdf.Rect,
     ) -> bool:
         """Move or resize a FreeText, Stamp, or Text annotation using visual coordinates."""
+        if self.is_read_only_viewer:
+            return False
         page = self._get_page(page_index)
         if page is None:
             return False
@@ -2471,7 +2727,7 @@ class PdfTab(QWidget):
             self.status_message.emit("위치/크기를 변경했습니다. (Ctrl+Z로 실행 취소 가능)")
 
     def nudge_selected_annot(self, dx_pt: float, dy_pt: float) -> bool:
-        if self._selected_annot is None:
+        if self.is_read_only_viewer or self._selected_annot is None:
             return False
         page_index, xref = self._selected_annot
         page = self._get_page(page_index)
@@ -2487,7 +2743,7 @@ class PdfTab(QWidget):
         )
 
     def delete_selected_annot(self) -> bool:
-        if self._selected_annot is None:
+        if self.is_read_only_viewer or self._selected_annot is None:
             return False
         page_index, xref = self._selected_annot
         return self.delete_annot_by_xref(page_index, xref)
@@ -2503,6 +2759,8 @@ class PdfTab(QWidget):
         redact_bg_hex: Optional[str] = None,
     ) -> int:
         """Erase existing PDF text via text-only redaction (keeping borders/images) and insert matched FreeText."""
+        if self.is_read_only_viewer:
+            return 0
         page = self._get_page(page_index)
         clean = (new_text or "").strip()
         if page is None or not clean:
@@ -2551,6 +2809,8 @@ class PdfTab(QWidget):
     def _on_text_replace_requested(
         self, page_index: int, x0: float, y0: float, x1: float, y1: float
     ) -> None:
+        if self.is_read_only_viewer:
+            return
         page = self._get_page(page_index)
         if page is None:
             return
@@ -2594,6 +2854,8 @@ class PdfTab(QWidget):
         label: str = "image.png",
     ) -> int:
         """Insert a PNG/JPG/BMP/WebP image (preserving alpha) as a movable/resizable Stamp annotation."""
+        if self.is_read_only_viewer:
+            return 0
         page = self._get_page(page_index)
         if page is None:
             return 0
@@ -2634,6 +2896,8 @@ class PdfTab(QWidget):
     def _on_image_place_requested(
         self, page_index: int, x0: float, y0: float, x1: float, y1: float
     ) -> None:
+        if self.is_read_only_viewer:
+            return
         page = self._get_page(page_index)
         if page is None:
             return
@@ -2664,6 +2928,8 @@ class PdfTab(QWidget):
         self.status_message.emit(f"'{label}' 이미지를 삽입했습니다. (드래그 이동 · 모서리 크기 조절 · Delete 삭제)")
 
     def delete_annot_at(self, page_index: int, x_pt: float, y_pt: float) -> bool:
+        if self.is_read_only_viewer:
+            return False
         page = self._get_page(page_index)
         if page is None:
             return False
@@ -2678,6 +2944,8 @@ class PdfTab(QWidget):
         return self.delete_annot_by_xref(page_index, int(hit.xref))
 
     def delete_annot_by_xref(self, page_index: int, xref: int) -> bool:
+        if self.is_read_only_viewer:
+            return False
         page = self._get_page(page_index)
         if page is None:
             return False
@@ -2702,6 +2970,8 @@ class PdfTab(QWidget):
     # ------------------------------------------------------------------
 
     def rotate_page(self, page_index: int, delta_deg: int) -> bool:
+        if self.is_read_only_viewer:
+            return False
         page = self._get_page(page_index)
         if page is None:
             return False
@@ -2720,7 +2990,7 @@ class PdfTab(QWidget):
         return self.rotate_page(self._current_page, delta_deg)
 
     def delete_page(self, page_index: int) -> bool:
-        if self._doc is None or not (0 <= page_index < len(self._doc)):
+        if self.is_read_only_viewer or self._doc is None or not (0 <= page_index < len(self._doc)):
             return False
         if len(self._doc) <= 1:
             self.status_message.emit("마지막 1페이지는 삭제할 수 없습니다.")
@@ -2739,7 +3009,7 @@ class PdfTab(QWidget):
         return self.delete_page(self._current_page)
 
     def move_page(self, page_index: int, delta: int) -> bool:
-        if self._doc is None:
+        if self.is_read_only_viewer or self._doc is None:
             return False
         n = len(self._doc)
         new_idx = page_index + delta
@@ -2760,7 +3030,7 @@ class PdfTab(QWidget):
         return self.move_page(self._current_page, delta)
 
     def merge_pdf_file(self, other_path: str | Path) -> int:
-        if self._doc is None:
+        if self.is_read_only_viewer or self._doc is None:
             return 0
         src_path = Path(other_path).resolve()
         if not src_path.is_file():
@@ -2783,7 +3053,7 @@ class PdfTab(QWidget):
         return added
 
     def prompt_merge_pdf(self) -> None:
-        if self._doc is None:
+        if self.is_read_only_viewer or self._doc is None:
             return
         start_dir = self.effective_base_dir() or str(Path.home())
         path_str, _ = QFileDialog.getOpenFileName(

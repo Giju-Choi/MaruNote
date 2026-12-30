@@ -13,9 +13,12 @@
 - **Microsoft Store Identity**:
   - `Package/Identity/Name`: `ARASoft.MaruNote`
   - `Package/Identity/Publisher`: `CN=65E88AEC-2071-44C3-929F-E23ADA528B32`
-  - `PublisherDisplayName`: `ARA Soft` · `PFN`: `ARASoft.MaruNote_7kr5p3ar0xy16` · `Store ID`: `9MZPF46RN1H6` · `MSIX Version`: `1.2.0.0`
+  - `PublisherDisplayName`: `ARA Soft` · `PFN`: `ARASoft.MaruNote_7kr5p3ar0xy16` · `Store ID`: `9MZPF46RN1H6` · `MSIX Version`: `1.3.0.0`
 - **GitHub 저장소**: https://github.com/Giju-Choi/MaruNote
-- **현재 빌드 버전 (`__version__ = "1.20"`)**: **`MaruNote-Setup-1.20.exe` · `MaruNote-Update-1.20.exe` · `MaruNote-1.20-x64.msix` · `MaruNote-MSIX-Stage-1.20.zip`** 빌드 및 GitHub Releases / Google Drive 동기화 (직전 버전 `v1.12` 기준 신규 기능 추가 `+0.1` 정책 적용)
+- **현재 빌드 버전 (`__version__ = "1.30"`)**: **`MaruNote-Setup-1.30.exe` · `MaruNote-Update-1.30.exe` · `MaruNote-1.30-x64.msix` · `MaruNote-MSIX-Stage-1.30.zip`** 빌드 및 GitHub Releases / Google Drive 동기화 (직전 버전 `v1.20` 기준 신규 기능 추가 `+0.1` 정책 적용)
+- **`v1.30` 주요 반영 사항**:
+  - **데스크톱 읽기 전용 Office PDF 뷰어 (`.docx` · `.doc` · `.pptx` · `.ppt`)**: PC의 MS Office COM(Word `ExportAsFixedFormat` · PowerPoint `WithWindow=0` / `Presentations.Count -eq 0` 확인 종료 · UTF-16LE Base64 한글 안전) → LibreOffice headless(`--headless`, 격리 프로필) 자동 감지·변환 후 `~/.maru_note/office_pdf_cache/`에 해시 캐시(최대 40개/150 MB)하여 `PdfTab` 읽기 전용 모드로 표시(주석·편집·페이지 메뉴 숨김 및 23개 변경 메서드 차단, `원본 앱으로 열기` · `PDF로 저장` 사본 저장 · `MD로 변환` 지원, 외부 변경 시 자동 재변환, 세션 `office_pdf` 복원, `threading.Thread` + `threading.Event` 비경합 대기). MS Office/LibreOffice 미설치 PC에서는 `.docx`/`.pptx`는 마크다운 변환 폴백, `.doc`/`.ppt`는 안내 메시지 표시. `AppxManifest.xml`에 `.doc`/`.ppt` 추가(`.bat`/`.cmd` 제외 유지) ([md_editor/office_viewer.py](md_editor/office_viewer.py), [md_editor/pdf_tab.py](md_editor/pdf_tab.py), [md_editor/app.py](md_editor/app.py), [md_editor/doc_importer.py](md_editor/doc_importer.py), [md_editor/icons.py](md_editor/icons.py), [md_editor/toc_panel.py](md_editor/toc_panel.py), [installer/AppxManifest.xml](installer/AppxManifest.xml))
+  - **웹 PWA 읽기 전용 원본 서식 `.docx` 뷰어 & `.pptx`/`.doc`/`.ppt` 처리**: 추가 패키지 없이 `fflate` + `DOMParser` + `DOMPurify`(`ADD_URI_SAFE_ATTR: ['colspan', 'rowspan']` 화이트리스트)로 스타일 상속·제목(TOC 연동)·번호/글머리 목록·`colspan`/`rowspan` 병합 표·본문 이미지(`data:image/*;base64`)·머리글/바닥글·페이지 나누기를 종이 시트로 렌더링(`docx-stage`, `인쇄 / PDF 저장` `@media print`, `MD로 변환`). `.pptx`는 기본 `읽기` 모드로 열리며 `.doc`/`.ppt`는 데스크톱 PDF 뷰어 안내 토스트 표시, `sw.js` `maru-note-shell-v7` ([web/src/core/docxViewer.ts](web/src/core/docxViewer.ts), [web/src/core/types.ts](web/src/core/types.ts), [web/src/core/fileTypes.ts](web/src/core/fileTypes.ts), [web/src/ui/app.ts](web/src/ui/app.ts), [web/src/styles/app.css](web/src/styles/app.css), [web/public/sw.js](web/public/sw.js))
 - **`v1.20` 주요 반영 사항**:
   - **`.pptx` · `.docx` · `.html`/`.htm` · `.csv` · `.tsv` 데스크톱 · 웹 PWA 통합 지원 (외부 의존성 0)**:
     - 데스크톱: `doc_importer.py`에 Python 표준 라이브러리(`zipfile` + `xml.etree.ElementTree`) 기반 `pptx_to_markdown()` 구현(슬라이드 제목·중첩 글머리/번호 목록·표·발표자 노트·서식 변환, 구형 바이너리 `.ppt`는 `.pptx` 저장 안내 오류 출력), `file_pptx` 아이콘, 빈 폴더 안내/열기 필터/`다른 이름으로 저장` 접미사 정리, `AppxManifest.xml` Office/웹/표(`.docx`/`.pptx`/`.html`/`.htm`/`.csv`/`.tsv`) 파일 연결 추가(`.bat`/`.cmd` 제외 유지) ([md_editor/doc_importer.py](md_editor/doc_importer.py), [md_editor/icons.py](md_editor/icons.py), [md_editor/toc_panel.py](md_editor/toc_panel.py), [md_editor/app.py](md_editor/app.py), [installer/AppxManifest.xml](installer/AppxManifest.xml))
@@ -88,10 +91,11 @@ md-viewer-editor/
 │   ├── tag_bar.py                       # 문서 상단 태그 칩 바 (추가/삭제/클릭 필터/요약 출력)
 │   ├── compare_tab.py                   # 좌우 파일 비교 · 원문↔수정본(<space>/<br> 선택 적용) 하단 탭
 │   ├── draft_store.py                   # ~/.maru_note/drafts/ SSD 임시저장 및 원자적 원문 반영 (`v1.00`)
-│   ├── doc_importer.py                  # 변환 열기 (.pdf, .docx, .html, .csv) 및 인코딩 감지/저장
+│   ├── doc_importer.py                  # 변환 열기 (.pdf, .docx/.doc, .pptx/.ppt, .html, .csv/.tsv) 및 인코딩 감지/저장
+│   ├── office_viewer.py                 # MS Office COM · LibreOffice headless PDF 변환 · 해시 캐시 (`v1.30`)
 │   ├── pdf_importer.py                  # PyMuPDF 기반 PDF → 마크다운 변환 (`pdf_bytes_to_markdown` 포함)
 │   ├── pdf_fonts.py                     # PDF 폰트 파싱/매칭 · 회전 좌표 · AP 생성 (`v1.10`)
-│   ├── pdf_tab.py                       # PDF 직접 뷰어 · 주석 · 고급 편집(이동/크기/동일폰트/텍스트교체/도장) · 저장 (`v1.10`)
+│   ├── pdf_tab.py                       # PDF 직접 뷰어 · 편집 및 Office 읽기 전용 뷰어 모드 (`v1.30`)
 │   ├── exporter.py                      # MD / TXT / PDF / Word(.docx) / HTML 저장 및 인쇄
 │   ├── code_highlighter.py              # 코드 블록 · SQL · Python · BAT/CMD 구문 강조
 │   ├── find_replace_bar.py              # 찾기 / 바꾸기 바
@@ -104,7 +108,7 @@ md-viewer-editor/
 │   ├── updater.py                       # GitHub Releases 업데이터 + is_msix_package() + version_to_msix_quad()
 │   └── single_instance.py               # QLocalServer 단일 창 파일 열기 IPC
 ├── installer/
-│   ├── AppxManifest.xml                 # Microsoft Store MSIX 매니페스트 (ARASoft.MaruNote, 1.2.0.0)
+│   ├── AppxManifest.xml                 # Microsoft Store MSIX 매니페스트 (ARASoft.MaruNote, 1.3.0.0)
 │   ├── build_msix.py                    # MSIX 아이콘 40종 + 스테이징 ZIP + Windows SDK makepri/makeappx 빌더
 │   ├── build_msix_windows.bat           # Windows용 MSIX 빌드 래퍼 (ASCII + CRLF)
 │   ├── msix_assets/                     # MSIX scale(100~400)/targetsize/altform-unplated 아이콘 40종
@@ -146,6 +150,7 @@ md-viewer-editor/
 | **v1.11** | **PDF 주석 마우스 드래그 이동·호버·더블클릭·우클릭 및 `글자수정` 원본 삭제 버그 수정 (`md_editor/pdf_tab.py`)**: `_find_annot_at()`의 해제된 `pymupdf.Annot` 반환 버그를 `_AnnotHit` 스냅샷(`_find_annot_info_at()`)으로 수정, 작은 박스 핸들 인식 오차 축소, `_PdfFreeTextDialog.values()`의 닫힘 후 `chk_redact.isVisible()` 항상 `False` 버그 수정(덧씌우기만 되던 문제 해결), 겹치는 AcroForm 위젯 동시 삭제(`delete_widget`) · 실제 `QMouseEvent` / 대화상자 회귀 테스트 추가 · MSIX `1.1.1.0` |
 | **v1.12** | **`.json` 파일 네이티브 열기·편집·저장·구문 강조·목차·비교 지원**: `CODE_TEXT_EXTENSIONS`/`CODE_EXT_TO_LANG` 등록, 전용 `_tokenize_json_line()`(키·문자열·숫자·`true`/`false`/`null`, Tab 2칸 들여쓰기, `jsonc` 별칭), `extract_code_toc()` 상위/하위 키 추출(최대 200개), `file_json` `{}` 아이콘, `JSON 편집`/`JSON 읽기 전용` 2모드 전환, 열기/저장/비교 필터·드래그 앤 드롭·MSIX 파일 연결(`.json`) 추가 및 웹 PWA `application/json` MIME 인식 보강 · MSIX `1.1.2.0` |
 | **v1.20** | **`.pptx`·`.docx`·`.html`/`.htm`·`.csv`·`.tsv` 데스크톱·웹 PWA 통합 변환 지원 (외부 의존성 0)** + **좌측 `[폴더]`/`[즐겨찾기]` 단일 클릭 `[미리보기]` · `열기`/더블클릭 핀 고정 통일** + **저장 시 왼쪽 폴더 기본 저장 위치 지정 및 자동 새로고침**: 데스크톱 `pptx_to_markdown()`(`zipfile`+`ElementTree`, 구형 `.ppt` 안내 오류)·`file_pptx` 아이콘·`AppxManifest.xml` Office/웹/표 FTA 추가(`.bat`/`.cmd` 제외 유지), 웹 PWA `docImportCodec.ts`(`fflate`+`DOMParser`+`euc-kr` 폴백)·5개 저장소 연동·`sw.js` `v6` · MSIX `1.2.0.0` |
+| **v1.30** | **데스크톱 읽기 전용 Office PDF 뷰어(`.doc`·`.docx`·`.ppt`·`.pptx`) + 웹 PWA 읽기 전용 원본 서식 `.docx` 뷰어**: 데스크톱 `office_viewer.py`(MS Office COM → LibreOffice headless · `~/.maru_note/office_pdf_cache/` 캐시), `PdfTab` 읽기 전용 모드(23개 변경 차단 · `원본 앱으로 열기`/`PDF로 저장`/`MD로 변환` · 세션 `office_pdf` · 미설치 PC `.docx`/`.pptx` 마크다운 폴백 · `threading.Thread`+`threading.Event`), `AppxManifest.xml` `.doc`/`.ppt` 추가, 웹 PWA `docxViewer.ts`(`fflate`+`DOMParser`+`DOMPurify` 병합 표·이미지·스타일·목차·인쇄/PDF 저장)·`.pptx` 기본 읽기 모드·`sw.js` `v7` · MSIX `1.3.0.0` |
 
 ---
 
@@ -193,25 +198,25 @@ python3 installer/build_offline_windows_installer.py --update-only
   - `/tmp/MaruNote-Update-<VERSION>.exe` (기존 사용자용 경량 업데이트, 약 350~660 KB)
 
 ### 4) Microsoft Store (MSIX) 패키지 빌드 및 제출
-- **Partner Center 앱 ID**: `ARASoft.MaruNote` · **Store ID**: `9MZPF46RN1H6` · **MSIX 버전**: `1.2.0.0` (`version_to_msix_quad(__version__)`)
-- **방법 1 (GitHub Actions 권장)**: [.github/workflows/build-msix.yml](.github/workflows/build-msix.yml) (`windows-latest`에서 `pytest -v` + `python installer/build_msix.py` + `makepri.exe`/`makeappx.exe` 실행 → `MaruNote-1.20-MSIX` 아티팩트로 `MaruNote-1.20-x64.msix` 생성 및 `v*` 태그 릴리즈 자동 첨부)
+- **Partner Center 앱 ID**: `ARASoft.MaruNote` · **Store ID**: `9MZPF46RN1H6` · **MSIX 버전**: `1.3.0.0` (`version_to_msix_quad(__version__)`)
+- **방법 1 (GitHub Actions 권장)**: [.github/workflows/build-msix.yml](.github/workflows/build-msix.yml) (`windows-latest`에서 `pytest -v` + `python installer/build_msix.py` + `makepri.exe`/`makeappx.exe` 실행 → `MaruNote-1.30-MSIX` 아티팩트로 `MaruNote-1.30-x64.msix` 생성 및 `v*` 태그 릴리즈 자동 첨부)
 - **방법 2 (로컬 Windows SDK)**:
   - 저장소 루트에서 `installer\build_msix_windows.bat` (또는 `python installer/build_msix.py`) 실행
-  - 또는 Linux에서 생성된 `MaruNote-MSIX-Stage-1.20.zip` 압축을 풀고 `pack_msix.bat` 실행 (`resources.pri` + `MaruNote-1.20-x64.msix` 생성)
+  - 또는 Linux에서 생성된 `MaruNote-MSIX-Stage-1.30.zip` 압축을 풀고 `pack_msix.bat` 실행 (`resources.pri` + `MaruNote-1.30-x64.msix` 생성)
 - **정책 및 라이선스 준수**:
   - `is_msix_package()` (`GetCurrentPackageFullName` / `MARU_NOTE_STORE_MODE=1`)가 참일 때는 GitHub `.exe` 업데이터 및 시작 시 업데이트 확인, 설정의 시작 업데이트 체크박스를 숨기고 `ms-windows-store://pdp/?ProductId=9MZPF46RN1H6`로 연결합니다 (Store Policy `10.2.5`).
   - `launcher.c`는 `PYTHONDONTWRITEBYTECODE=1`, `PYTHONUTF8=1` 및 인자가 있는 CLI 실행 시 CWD 유지를 적용하며, `main.py`는 `os.add_dll_directory()`로 읽기 전용 `WindowsApps` 경로에서 DLL 로드를 보장합니다.
 
 ### 5) 버전 관리 정책 및 다음 버전 배포 순서
-- **버전 증가 규칙** (직전 버전: `v1.12` → 현재 `v1.20`):
-  - **기존 기능 버그 수정 / 기능 개선·수정**: **`+0.01`** (예: `v1.20` → `v1.21` → `v1.22`)
-  - **새로운 기능 추가**: **`+0.1`** (예: `v1.20` → `v1.30`, 이후 수정 시 `+0.01`)
-  - `md_editor/updater.py`의 `parse_version()`은 `v1.1`과 `v1.10`을 동일하게 `(1, 10)`으로 정규화하므로 소수 첫째 자리(`1.2`) 또는 둘째 자리(`1.20`) 어느 형식으로 릴리즈해도 `v1.12`보다 최신으로 정상 판정됩니다.
+- **버전 증가 규칙** (직전 버전: `v1.20` → 현재 `v1.30`):
+  - **기존 기능 버그 수정 / 기능 개선·수정**: **`+0.01`** (예: `v1.30` → `v1.31` → `v1.32`)
+  - **새로운 기능 추가**: **`+0.1`** (예: `v1.30` → `v1.40`, 이후 수정 시 `+0.01`)
+  - `md_editor/updater.py`의 `parse_version()`은 `v1.1`과 `v1.10`을 동일하게 `(1, 10)`으로 정규화하므로 소수 첫째 자리(`1.3`) 또는 둘째 자리(`1.30`) 어느 형식으로 릴리즈해도 `v1.20`보다 최신으로 정상 판정됩니다.
 - **릴리즈 빌드 전 체크리스트**:
-  1. 아래 파일들의 버전(`1.20` / `1.2.0.0` / `1,2,0,0`)과 제작사(`ARA Soft`) 통일:
+  1. 아래 파일들의 버전(`1.30` / `1.3.0.0` / `1,3,0,0`)과 제작사(`ARA Soft`) 통일:
      - `md_editor/__init__.py` (`__version__`, `__publisher__ = "ARA Soft"`)
      - `installer/build_offline_windows_installer.py` (`VERSION`)
-     - `installer/AppxManifest.xml` (`Identity Version="1.2.0.0"`, Store 등록 ID 일치)
+     - `installer/AppxManifest.xml` (`Identity Version="1.3.0.0"`, Store 등록 ID 일치)
      - `installer/launcher.rc`, `installer/launcher.nsi`, `installer/maru_note_setup.nsi`, `installer/maru_note_update.nsi` (`CompanyName` / `PRODUCT_PUBLISHER = "ARA Soft"`)
      - `README.md`, `sample_welcome.md`, `HANDOFF.md`
   2. `pytest -v` 전체 통과 확인 후 `python3 installer/build_offline_windows_installer.py` 및 `python3 installer/build_msix.py` 실행
@@ -247,12 +252,12 @@ python3 installer/build_offline_windows_installer.py --update-only
 
 ## 7. 태블릿 PWA 웹앱 (`web/`) 및 Android 2단계 로드맵
 
-데스크톱(`v1.20` / MSIX `1.2.0.0`) 빌드 스크립트(`build_msix.py`, `maru_note_setup.nsi`)는 명시 경로만 패키징하므로 동일 저장소의 `web/` 디렉터리에 별도 분리 영향 없이 배치했습니다.
+데스크톱(`v1.30` / MSIX `1.3.0.0`) 빌드 스크립트(`build_msix.py`, `maru_note_setup.nsi`)는 명시 경로만 패키징하므로 동일 저장소의 `web/` 디렉터리에 별도 분리 영향 없이 배치했습니다.
 
 - **1단계 (완료): 태블릿 최적화 PWA (`web/`)**
   - Vite + Vanilla TypeScript + Vanilla CSS (`marked`, `dompurify`, `pdfjs-dist` 지연 로드, `base: './'`)
   - 5개 저장소 통합 인터페이스(`web/src/storage/`): `VaultProvider`(`IndexedDB` 오프라인 보관함), `LocalProvider`(File System Access API + iPadOS 파일/iCloud 폴백), `GoogleDriveProvider`(REST v3), `OneDriveProvider`(Graph v1.0 PKCE), `DropboxProvider`(HTTP v2 PKCE · `encodeDropboxApiArg` 한글 안전 인코딩)
   - OAuth 2.0 설정 가이드: `web/CLOUD_SETUP.md` · 자동 배포 워크플로우: `.github/workflows/deploy-web.yml` (`https://giju-choi.github.io/MaruNote/`)
-  - 테스트: `cd web && npm run typecheck && npm test && npm run build` (Vitest 13개 통과, 초기 번들 약 `62 KB` gzipped)
+  - 테스트: `cd web && npm run typecheck && npm test && npm run build` (Vitest 38개 통과, 초기 번들 약 `70 KB` gzipped)
 - **2단계 (예정): Capacitor Android 태블릿 패키징**
   - `web/dist`를 그대로 감싸 `@capacitor/android` · `@capacitor/filesystem` · 앱 스킴 OAuth 리디렉션으로 `.apk`/`.aab` 생성 예정

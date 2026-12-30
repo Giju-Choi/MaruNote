@@ -1367,7 +1367,7 @@ class TocPanel(QWidget):
 
         if self.folder_list.count() == 0:
             self.folder_empty_label.setText(
-                "지원 문서(.md·txt·sql·py·bat·json·pdf·docx·pptx·html·csv·tsv)가 없습니다."
+                "지원 문서(.md·txt·sql·py·bat·json·pdf·doc·docx·ppt·pptx·html·csv·tsv)가 없습니다."
             )
             self.folder_empty_label.show()
             self.folder_list.hide()

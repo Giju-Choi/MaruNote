@@ -413,6 +413,11 @@ ICONS: dict[str, str] = {
         '<path d="M6 17h12v-2.2a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2V17z"/>'
         '<path d="M10.2 12.8l-.6-4.6a2.4 2.4 0 1 1 4.8 0l-.6 4.6"/>'
     ),
+    "external_link": (
+        '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'
+        '<polyline points="15 3 21 3 21 9"/>'
+        '<line x1="10" y1="14" x2="21" y2="3"/>'
+    ),
 }
 
 EXPLORER_COLOR_PRESETS: tuple[tuple[str, str], ...] = (
@@ -498,7 +503,7 @@ def file_ext_icon_spec(path_or_ext: str | Path, is_dark: bool = False) -> tuple[
         return "file_text", "#94A3B8" if is_dark else "#64748B"
     if suffix == ".pdf":
         return "file_pdf", "#F87171" if is_dark else "#DC2626"
-    if suffix == ".docx":
+    if suffix in (".docx", ".doc"):
         return "file_word", "#3B82F6" if is_dark else "#1D4ED8"
     if suffix in (".pptx", ".ppt"):
         return "file_pptx", "#FB923C" if is_dark else "#D24726"

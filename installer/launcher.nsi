@@ -4,11 +4,11 @@ RequestExecutionLevel user
 Icon "..\assets\maru_note.ico"
 OutFile "build\MaruNote.exe"
 
-VIProductVersion "1.2.0.0"
+VIProductVersion "1.3.0.0"
 VIAddVersionKey "ProductName" "Maru Note"
 VIAddVersionKey "FileDescription" "Maru Note (마루 노트) Markdown Viewer & Editor"
-VIAddVersionKey "FileVersion" "1.20"
-VIAddVersionKey "ProductVersion" "1.20"
+VIAddVersionKey "FileVersion" "1.30"
+VIAddVersionKey "ProductVersion" "1.30"
 VIAddVersionKey "CompanyName" "ARA Soft"
 VIAddVersionKey "LegalCopyright" "Copyright (C) 2026 ARA Soft"
 

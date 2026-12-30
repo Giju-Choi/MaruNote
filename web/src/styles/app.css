@@ -2050,3 +2050,215 @@ textarea:focus-visible {
     padding: 14px 16px 40px;
   }
 }
+
+/* Read-only Word (.docx) Rich Formatted Viewer */
+.docx-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--chrome-alt);
+}
+
+.docx-stage.is-hidden {
+  display: none;
+}
+
+.docx-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 14px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.docx-toolbar-badge {
+  font-size: 12px;
+  font-weight: 700;
+  color: #2563EB;
+}
+
+[data-theme="dark"] .docx-toolbar-badge {
+  color: #60A5FA;
+}
+
+.docx-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.docx-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 24px 18px 48px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+.docx-sheet {
+  box-sizing: border-box;
+  width: 595pt;
+  max-width: 100%;
+  min-height: 760px;
+  padding: 48pt 52pt;
+  background: #FFFFFF;
+  color: #1F2937;
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  border-radius: 6px;
+  box-shadow: var(--shadow-md);
+  font-family: 'Malgun Gothic', 'Apple SD Gothic Neo', 'Noto Sans KR', system-ui, sans-serif;
+  font-size: calc(10.5pt * var(--doc-zoom, 1));
+  line-height: 1.55;
+  overflow-wrap: break-word;
+}
+
+[data-theme="sepia"] .docx-sheet {
+  background: #FBF6EC;
+  color: #2D2418;
+}
+
+[data-theme="dark"] .docx-sheet {
+  background: #FFFFFF;
+  color: #1F2937;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.docx-header {
+  padding-bottom: 10px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid #E5E7EB;
+  font-size: 0.88em;
+  color: #64748B;
+}
+
+.docx-footer {
+  padding-top: 10px;
+  margin-top: 22px;
+  border-top: 1px solid #E5E7EB;
+  font-size: 0.88em;
+  color: #64748B;
+}
+
+.docx-heading {
+  margin: 0.9em 0 0.4em;
+  line-height: 1.3;
+  color: #0F172A;
+}
+
+.docx-p {
+  margin: 0 0 0.55em;
+}
+
+.docx-list-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 0.35em;
+}
+
+.docx-list-marker {
+  flex-shrink: 0;
+  min-width: 14px;
+  font-weight: 600;
+}
+
+.docx-list-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.docx-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 10px 0 14px;
+}
+
+.docx-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.96em;
+}
+
+.docx-table th,
+.docx-table td {
+  padding: 6px 8px;
+  border: 1px solid #CBD5E1;
+  vertical-align: top;
+  word-break: break-word;
+}
+
+.docx-table th {
+  font-weight: 700;
+  background-color: #F1F5F9;
+}
+
+.docx-table p:last-child {
+  margin-bottom: 0;
+}
+
+.docx-page-break {
+  height: 1px;
+  margin: 26px 0;
+  border-top: 2px dashed #CBD5E1;
+}
+
+.docx-sheet img {
+  display: inline-block;
+  max-width: 100%;
+  height: auto;
+  vertical-align: middle;
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  .docx-stage:not(.is-hidden),
+  .docx-stage:not(.is-hidden) .docx-scroll,
+  .docx-stage:not(.is-hidden) .docx-sheet,
+  .docx-stage:not(.is-hidden) .docx-sheet * {
+    visibility: visible;
+  }
+
+  .docx-stage:not(.is-hidden) {
+    position: fixed;
+    inset: 0;
+    background: #FFFFFF;
+  }
+
+  .docx-stage:not(.is-hidden) .docx-toolbar {
+    display: none !important;
+  }
+
+  .docx-stage:not(.is-hidden) .docx-scroll {
+    padding: 0;
+    overflow: visible;
+    display: block;
+  }
+
+  .docx-stage:not(.is-hidden) .docx-sheet {
+    width: auto !important;
+    max-width: none !important;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    padding: 0 !important;
+    margin: 0;
+    font-size: 10.5pt;
+  }
+
+  .docx-page-break {
+    border: none;
+    margin: 0;
+    page-break-before: always;
+    break-before: page;
+  }
+}
